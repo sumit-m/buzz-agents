@@ -1,0 +1,25 @@
+# Server overrides on top of the relay stack; see up.sh.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  relay:
+    # Upstream's image keeps every deleted file and git object; the fork's
+    # frees them (hard deletes, media GC, git compaction).
+    image: ${BUZZ_IMAGE:?set BUZZ_IMAGE to the fork's relay image (server/build-relay-image.sh)}
+    env_file: !override
+      - ${BUZZ_SERVER_ENV:?}
+    environment:
+      BUZZ_MEDIA_GC: ${BUZZ_MEDIA_GC:-on}
+    logging: *logging
+  postgres:
+    logging: *logging
+  redis:
+    logging: *logging
+  minio:
+    logging: *logging
+  caddy:
+    logging: *logging

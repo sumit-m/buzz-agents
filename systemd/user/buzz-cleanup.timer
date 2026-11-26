@@ -1,0 +1,10 @@
+[Unit]
+Description=Buzz agent workspace cleanup (weekly)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

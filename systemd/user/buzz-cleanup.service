@@ -1,0 +1,8 @@
+[Unit]
+Description=Buzz agent workspace cleanup
+
+[Service]
+Type=oneshot
+ExecStart=%h/src/buzz-agents/server/cleanup.sh
+Nice=10
+IOSchedulingClass=idle

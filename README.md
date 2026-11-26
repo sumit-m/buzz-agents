@@ -1,0 +1,96 @@
+# buzz-agents
+
+Runs Buzz agents on a Linux server: one `buzz-acp` per configured agent
+(Claude Code, Codex, mage-agent, imagine-agent, or any ACP command), kept
+running by one supervisor under systemd.
+
+- **Restarts** a crashed agent with backoff (1 s doubling to 5 min; a run of
+  2 minutes resets it), and kills whatever its process tree left behind.
+- **Memory limits per agent.** With `Delegate=yes` the supervisor owns its
+  cgroup and puts each agent in its own leaf with `memory.max` (and no swap).
+  Over the limit the kernel kills the biggest process in that agent, normally
+  the runaway build, so the agent itself lives to report it. The unit's
+  `MemoryMax` caps all agents together.
+- **Logs** go to journald, each line prefixed with `[agent]`:
+  `journalctl --user -u buzz-agents -f`.
+- **Secrets** are files only the service user can read (mode 600 is
+  enforced), or systemd credentials. The config holds none. Each agent gets
+  only its own key and secrets; the rest of the environment is set
+  explicitly.
+- **Status** from the shell (`buzz-agents status`) or in chat, from an
+  optional status identity that answers the owner's mentions.
+
+## Install or update
+
+```sh
+scripts/install.sh
+```
+
+Builds and installs, from the sibling checkouts in `~/src` (see the script's
+header for the variables):
+
+- `~/.local/lib/buzz-agents/bin/`: `buzz-agents`, `buzz-acp`, `buzz`,
+  `git-credential-nostr`, `mage-agent`, `mage`, `imagine-agent`;
+- `~/.local/lib/buzz-agents/node/`: the Claude adapter,
+  `@agentclientprotocol/claude-agent-acp`, pinned to 0.63.0 (0.112 fails ACP
+  `initialize` with the current buzz-acp);
+- `~/.config/buzz-agents/imagine/`: `imagine` with its ini files (it keeps its
+  sign-in, `config.ini`, beside the exe).
+
+A binary is replaced only when it differs, so running the script again is the
+update: afterwards it runs `buzz-agents restart --changed`, which restarts only
+the agents whose `buzz-acp`, harness command or `watch` files changed. When
+`buzz-agents` itself changes, restart the service.
+
+The `buzz-*` crates come from the sumit-m/buzz checkout (`BUZZ_SRC`), whose
+buzz-acp trusts the system certificate store and `SSL_CERT_FILE`.
+
+## Configure
+
+Copy [agents.example.toml](agents.example.toml) to
+`~/.config/buzz-agents/agents.toml`. For each agent:
+
+1. Make its key: `buzz-agents keygen claude.key` prints the public key.
+2. Add that key to the relay (`buzz-admin add-member --pubkey <hex>`) and to
+   the channels it serves.
+3. Sign its harness in, once:
+   - Claude Code: `claude setup-token`, saved to `secrets/claude-token`.
+   - Codex: `codex login`.
+   - mage: its `config.ini` in `MAGE_HOME`.
+   - imagine: `~/.config/buzz-agents/imagine/imagine login --no-browser`.
+4. `buzz-agents check` reads every key and secret without starting anything.
+
+Coding agents need a permission mode that never asks (`auto` or
+`bypassPermissions`). Buzz has no one to answer a prompt, so any mode that
+asks turns tool calls into refusals and the agent goes silent.
+
+With `auto`, set the Claude agent's `model` to `opus` (or another non-Sonnet
+model). The pinned adapter bundles Claude Code 2.1.220, whose auto-mode
+classifier sends `thinking: disabled`. Sonnet 5.5 (`sonnet`, and the
+adapter's default) rejects that with a 400, Claude Code reports it as
+"temporarily unavailable", and every classified Bash call is denied,
+including the `buzz` calls the agent replies with.
+
+## Run under systemd
+
+User unit, for one person's machine or server:
+
+```sh
+install -m 644 systemd/user/buzz-agents.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now buzz-agents
+loginctl enable-linger "$USER"      # keep running with no one logged in
+```
+
+[systemd/system/buzz-agents.service](systemd/system/buzz-agents.service) is
+the same unit for a dedicated `buzz-agents` user on a server.
+
+## Use
+
+```sh
+buzz-agents status            # state, uptime, restarts, memory, last exit
+buzz-agents restart mage      # or --all, or --changed
+```
+
+In chat, the owner mentions the status identity: `@agents` (status),
+`@agents restart claude`, `@agents restart changed`, `@agents help`.
