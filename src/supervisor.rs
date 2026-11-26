@@ -241,6 +241,9 @@ impl Supervisor {
             .env("BUZZ_RELAY_URL", &self.config.relay)
             .env("BUZZ_ACP_AGENT_OWNER", &self.config.owner)
             .env("BUZZ_ACP_AGENT_COMMAND", agent_command)
+            // Its name in chat: harnesses strip `@name` from prompts, and
+            // buzz-acp signs git commits with it.
+            .env("BUZZ_ACP_DISPLAY_NAME", agent.shown_name())
             .env(
                 "BUZZ_PRIVATE_KEY",
                 self.config.read_secret(&agent.key_name())?,

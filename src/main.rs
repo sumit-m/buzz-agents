@@ -2,6 +2,7 @@ mod cgroup;
 mod chat;
 mod config;
 mod control;
+mod profiles;
 mod supervisor;
 
 use std::path::PathBuf;
@@ -144,6 +145,7 @@ async fn run(config: Config) -> Result<()> {
     };
 
     let supervisor = Supervisor::start(config.clone(), tree);
+    profiles::spawn_all(&config);
     tokio::spawn(control::serve(listener, supervisor.clone()));
     if let (Some(status), Some(keys)) = (&config.status, bot_keys) {
         tokio::spawn(

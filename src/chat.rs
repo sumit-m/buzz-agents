@@ -68,14 +68,14 @@ impl Bot {
             .await
             .context("connecting")?;
         if !*profile_sent {
-            let profile = buzz_sdk::build_profile(
-                Some(&self.name),
-                Some(&self.name),
-                None,
-                Some("Reports the server agents' status. Mention me with `status`, `restart <agent>` or `help`."),
-                None,
-            )?
-            .sign_with_keys(&self.keys)?;
+            let content = json!({
+                "name": self.name,
+                "display_name": self.name,
+                "about": "Reports the server agents' status. Mention me with `status`, `restart <agent>` or `help`.",
+                "is_agent": true,
+            });
+            let profile = nostr::EventBuilder::new(nostr::Kind::Custom(0), content.to_string())
+                .sign_with_keys(&self.keys)?;
             let ok = conn.send_event(profile).await?;
             *profile_sent = ok.accepted;
             if !ok.accepted {

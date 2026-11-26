@@ -63,6 +63,9 @@ impl Harness {
 pub struct Agent {
     pub name: String,
     pub harness: Harness,
+    /// Shown in clients; `name` when unset. The profile also carries `about`.
+    pub display_name: Option<String>,
+    pub about: Option<String>,
     pub command: Option<String>,
     pub workspace: PathBuf,
     pub key: Option<String>,
@@ -201,6 +204,10 @@ impl Agent {
             .clone()
             .or_else(|| self.harness.default_command().map(str::to_string))
             .unwrap_or_default()
+    }
+
+    pub fn shown_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
     }
 
     pub fn key_name(&self) -> String {

@@ -60,6 +60,14 @@ Copy [agents.example.toml](agents.example.toml) to
    - imagine: `~/.config/buzz-agents/imagine/imagine login --no-browser`.
 4. `buzz-agents check` reads every key and secret without starting anything.
 
+At start the supervisor publishes each agent's profile (kind 0): `name`,
+`display_name` (the agent's `display_name`, else its `name`), `about` (its
+`about`, else a line naming the harness and model) and `is_agent`. Clients
+find an agent by that name when mentioning it and show it as an agent; no
+desktop client makes the profile for a server agent. The same name goes to
+the agent as `BUZZ_ACP_DISPLAY_NAME`, which harnesses strip from prompts
+(`@mage …`) and buzz-acp signs git commits with.
+
 Coding agents need a permission mode that never asks (`auto` or
 `bypassPermissions`). Buzz has no one to answer a prompt, so any mode that
 asks turns tool calls into refusals and the agent goes silent.
