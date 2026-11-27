@@ -29,6 +29,9 @@ IMAGINE_CLI_SRC="${IMAGINE_CLI_SRC:-$src/grok-imagine-cli}"
 PREFIX="${PREFIX:-$HOME/.local/lib/buzz-agents}"
 CONFIG="${CONFIG:-$HOME/.config/buzz-agents}"
 CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.63.0}"
+# The adapter's SDK pins an older Claude Code (0.3.220 = Claude Code 2.1.220),
+# whose auto mode fails on Sonnet; npm overrides raise it, one copy for all.
+CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.332}"
 
 build=1 restart=1
 for arg in "$@"; do
@@ -94,19 +97,25 @@ if [[ -d "$IMAGINE_AGENT_SRC" ]]; then
   seed "$IMAGINE_CLI_SRC/presets.ini" "$CONFIG/imagine/presets.ini"
 fi
 
-adapter="$PREFIX/node/node_modules/@agentclientprotocol/claude-agent-acp/package.json"
-have="$(grep -oP '"version":\s*"\K[^"]+' "$adapter" 2>/dev/null || true)"
-if [[ "$have" != "$CLAUDE_ACP_VERSION" ]]; then
-  echo "installing claude-agent-acp $CLAUDE_ACP_VERSION"
+node_modules="$PREFIX/node/node_modules"
+version_of() { grep -oP '"version":\s*"\K[^"]+' "$1/package.json" 2>/dev/null || true; }
+have_acp="$(version_of "$node_modules/@agentclientprotocol/claude-agent-acp")"
+have_cli="$(version_of "$(ls -d "$node_modules"/@anthropic-ai/claude-agent-sdk-*-* 2>/dev/null | head -1)")"
+if [[ "$have_acp" != "$CLAUDE_ACP_VERSION" || "$have_cli" != "$CLAUDE_CODE_SDK_VERSION" ]]; then
+  echo "installing claude-agent-acp $CLAUDE_ACP_VERSION, Claude Code SDK $CLAUDE_CODE_SDK_VERSION"
   mkdir -p "$PREFIX/node"
-  [[ -f "$PREFIX/node/package.json" ]] ||
-    printf '{"name":"buzz-agents-node","private":true}\n' > "$PREFIX/node/package.json"
+  overrides=""
+  for platform in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+    overrides+="${overrides:+,}\"@anthropic-ai/claude-agent-sdk-$platform\":\"$CLAUDE_CODE_SDK_VERSION\""
+  done
+  printf '{"name":"buzz-agents-node","private":true,"dependencies":{"@agentclientprotocol/claude-agent-acp":"%s"},"overrides":{%s}}\n' \
+    "$CLAUDE_ACP_VERSION" "$overrides" > "$PREFIX/node/package.json"
   # Node gives each address 250 ms by default, too little on a slow link.
   (cd "$PREFIX/node" &&
     NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
-      npm install --no-fund --no-audit --save-exact \
-      "@agentclientprotocol/claude-agent-acp@$CLAUDE_ACP_VERSION")
-  changed+=("claude-agent-acp $CLAUDE_ACP_VERSION")
+      npm install --no-fund --no-audit)
+  changed+=("claude-agent-acp $CLAUDE_ACP_VERSION, Claude Code SDK $CLAUDE_CODE_SDK_VERSION")
+  echo "Claude Code changed: restart the Claude agents (buzz-agents restart <name>)"
 fi
 
 if ((${#changed[@]})); then

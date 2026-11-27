@@ -33,7 +33,10 @@ header for the variables):
   `git-credential-nostr`, `mage-agent`, `mage`, `imagine-agent`;
 - `~/.local/lib/buzz-agents/node/`: the Claude adapter,
   `@agentclientprotocol/claude-agent-acp`, pinned to 0.63.0 (0.112 fails ACP
-  `initialize` with the current buzz-acp);
+  `initialize` with the current buzz-acp), with its Claude Code raised by npm
+  `overrides` to `CLAUDE_CODE_SDK_VERSION` (0.3.332, Claude Code 2.1.332): the
+  2.1.220 it bundles breaks auto mode on Sonnet. One copy serves every Claude
+  agent; after it changes, restart them;
 - `~/.config/buzz-agents/imagine/`: `imagine` with its ini files (it keeps its
   sign-in, `config.ini`, beside the exe).
 
@@ -72,12 +75,11 @@ Coding agents need a permission mode that never asks (`auto` or
 `bypassPermissions`). Buzz has no one to answer a prompt, so any mode that
 asks turns tool calls into refusals and the agent goes silent.
 
-With `auto`, set the Claude agent's `model` to `opus` (or another non-Sonnet
-model). The pinned adapter bundles Claude Code 2.1.220, whose auto-mode
-classifier sends `thinking: disabled`. Sonnet 5.5 (`sonnet`, and the
-adapter's default) rejects that with a 400, Claude Code reports it as
-"temporarily unavailable", and every classified Bash call is denied,
-including the `buzz` calls the agent replies with.
+Each Claude agent's effort is Claude Code's `effortLevel`, set in
+`<workspace>/.claude/settings.json` (for example `{"effortLevel": "high"}`).
+
+The supervisor reads the config only when it starts: after editing it,
+restart the service (`buzz-agents restart` reuses the loaded config).
 
 ## Run under systemd
 

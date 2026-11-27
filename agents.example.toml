@@ -29,8 +29,7 @@ name = "claude"                     # key: secrets/claude.key unless `key` is se
 harness = "claude"                  # claude | codex | mage | imagine | custom
 command = "~/.local/lib/buzz-agents/node/node_modules/.bin/claude-agent-acp"
 workspace = "~/.local/state/buzz-agents/claude"
-# With auto, not Sonnet: the bundled Claude Code's classifier fails on Sonnet 5.5.
-model = "opus"
+model = "opus"                      # or sonnet; effort: <workspace>/.claude/settings.json
 # auto | bypassPermissions; any mode that still asks leaves the agent silent.
 permission_mode = "auto"
 memory_max = "3G"                   # the agent and everything it runs
@@ -41,6 +40,15 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # `claude setup-token`
 # harness = "codex"                 # command defaults to codex-acp on PATH
 # workspace = "~/.local/state/buzz-agents/codex"
 # memory_max = "3G"
+
+# [[agent]]
+# name = "grok"
+# harness = "custom"                # Grok Build CLI, spoken to over ACP
+# command = "~/.grok/bin/grok"      # x.ai/cli/install.sh, then `grok login --device-auth`
+# workspace = "~/.local/state/buzz-agents/grok"
+# model = "grok-4.7"
+# memory_max = "3G"
+# env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
 
 [[agent]]
 name = "mage"
