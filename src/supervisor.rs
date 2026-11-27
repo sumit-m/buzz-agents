@@ -234,7 +234,8 @@ impl Supervisor {
         }
         command
             .env("NO_COLOR", "1")
-            .env("RUST_LOG", "buzz_acp=info")
+            // `pool::prompt` logs each turn's start and end.
+            .env("RUST_LOG", "buzz_acp=info,pool::prompt=info")
             .envs(&self.config.env)
             .envs(&agent.env)
             .env("PATH", &path)
