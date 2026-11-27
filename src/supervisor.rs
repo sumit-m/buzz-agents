@@ -239,7 +239,7 @@ impl Supervisor {
             .envs(&self.config.env)
             .envs(&agent.env)
             .env("PATH", &path)
-            .env("BUZZ_RELAY_URL", &self.config.relay)
+            .env("BUZZ_RELAY_URL", self.config.relay_for(agent))
             .env("BUZZ_ACP_AGENT_OWNER", &self.config.owner)
             .env("BUZZ_ACP_AGENT_COMMAND", agent_command)
             // Its name in chat: harnesses strip `@name` from prompts, and

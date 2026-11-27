@@ -23,3 +23,7 @@ services:
     logging: *logging
   caddy:
     logging: *logging
+    # A second HTTPS port into the same Caddy: the relay picks the community
+    # by Host, so https://localhost:8444 is a second community (dev only).
+    ports:
+      - "${CADDY_BIND:-127.0.0.1}:${CADDY_HTTPS_PORT_2:-8444}:443"

@@ -1,4 +1,4 @@
-//! Each agent's profile (kind 0) on the relay: its name, a line about it, and
+//! Each agent's profile (kind 0) on its relay: its name, a line about it, and
 //! `is_agent`, so clients can find it by name when mentioning and show it as
 //! an agent. buzz-acp publishes none, and a desktop client that would have
 //! made one isn't involved on a server. Sent once per supervisor start,
@@ -18,7 +18,7 @@ pub fn profile_content(agent: &Agent) -> String {
     let display = agent.shown_name();
     let about = agent.about.clone().unwrap_or_else(|| default_about(agent));
     json!({
-        "name": agent.name,
+        "name": display,
         "display_name": display,
         "about": about,
         "is_agent": true,
@@ -63,7 +63,7 @@ pub fn spawn_all(config: &Config) {
                 continue;
             }
         };
-        let relay = config.relay.clone();
+        let relay = config.relay_for(agent).to_string();
         let name = agent.name.clone();
         let content = profile_content(agent);
         tokio::spawn(async move {
@@ -97,11 +97,26 @@ mod tests {
             "#,
         )
         .unwrap();
-        let content: serde_json::Value =
-            serde_json::from_str(&profile_content(&agent)).unwrap();
+        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent)).unwrap();
         assert_eq!(content["name"], "mage");
         assert_eq!(content["display_name"], "mage");
         assert_eq!(content["is_agent"], true);
         assert_eq!(content["about"], "mage image generation, on the server");
+    }
+
+    #[test]
+    fn a_second_community_copy_is_named_as_shown() {
+        let agent: Agent = toml::from_str(
+            r#"
+            name = "opus-c2"
+            display_name = "opus"
+            harness = "claude"
+            workspace = "/tmp/opus-c2"
+            "#,
+        )
+        .unwrap();
+        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent)).unwrap();
+        assert_eq!(content["name"], "opus");
+        assert_eq!(content["display_name"], "opus");
     }
 }

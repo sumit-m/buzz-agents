@@ -190,7 +190,10 @@ fn check(config: &Config) -> Result<()> {
     }
     for agent in &config.agents {
         report(
-            format!("{}: key `{}`", agent.name, agent.key_name()),
+            match &agent.relay {
+                Some(relay) => format!("{}: key `{}` on {relay}", agent.name, agent.key_name()),
+                None => format!("{}: key `{}`", agent.name, agent.key_name()),
+            },
             config
                 .read_secret(&agent.key_name())
                 .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into)),

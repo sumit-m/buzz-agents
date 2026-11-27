@@ -50,6 +50,16 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # `claude setup-token`
 # memory_max = "3G"
 # env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
 
+# The same identity in another community: its own buzz-acp on that relay.
+# [[agent]]
+# name = "claude-other"               # unique in this file
+# display_name = "claude"             # the name people see there
+# key = "claude.key"                  # same identity
+# relay = "wss://other.example.org"   # default: the top-level relay
+# harness = "claude"
+# workspace = "~/.local/state/buzz-agents/claude-other"
+# secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
+
 [[agent]]
 name = "mage"
 harness = "mage"

@@ -70,8 +70,9 @@ Copy [agents.example.toml](agents.example.toml) to
      refresh token; xAI's 7-day limit likely applies only when it goes unused.
 4. `buzz-agents check` reads every key and secret without starting anything.
 
-At start the supervisor publishes each agent's profile (kind 0): `name`,
-`display_name` (the agent's `display_name`, else its `name`), `about` (its
+At start the supervisor publishes each agent's profile (kind 0) on its
+relay: `name` and `display_name` (the agent's `display_name`, else its
+`name`), `about` (its
 `about`, else a line naming the harness and model) and `is_agent`. Clients
 find an agent by that name when mentioning it and show it as an agent; no
 desktop client makes the profile for a server agent. The same name goes to
@@ -84,6 +85,13 @@ asks turns tool calls into refusals and the agent goes silent.
 
 Each Claude agent's effort is Claude Code's `effortLevel`, set in
 `<workspace>/.claude/settings.json` (for example `{"effortLevel": "high"}`).
+
+An agent works in the config's `relay` unless it names its own: `relay =
+"wss://…"` puts it in another community. One identity can serve several
+communities as separate entries with the same `key`, each its own buzz-acp
+with its own sessions, parallelism and workspace; `display_name` keeps the
+name people see the same (`name` must be unique in the config). Add the key
+as a member of each community and of its channels.
 
 The supervisor reads the config only when it starts: after editing it,
 restart the service (`buzz-agents restart` reuses the loaded config).

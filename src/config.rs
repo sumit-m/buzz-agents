@@ -65,6 +65,10 @@ pub struct Agent {
     pub harness: Harness,
     /// Shown in clients; `name` when unset. The profile also carries `about`.
     pub display_name: Option<String>,
+    /// The community this agent works in, as its relay's WebSocket URL; the
+    /// config's `relay` when unset. One key may serve several communities as
+    /// separate agents, one per relay.
+    pub relay: Option<String>,
     pub about: Option<String>,
     pub command: Option<String>,
     pub workspace: PathBuf,
@@ -127,7 +131,7 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
-        if !(self.relay.starts_with("wss://") || self.relay.starts_with("ws://")) {
+        if !is_relay_url(&self.relay) {
             bail!("relay must be a ws:// or wss:// URL");
         }
         check_hex_pubkey(&self.owner).context("owner")?;
@@ -143,6 +147,16 @@ impl Config {
             }
             if !names.insert(agent.name.as_str()) {
                 bail!("agent `{}` is listed twice", agent.name);
+            }
+            if agent
+                .relay
+                .as_deref()
+                .is_some_and(|relay| !is_relay_url(relay))
+            {
+                bail!(
+                    "agent `{}`: relay must be a ws:// or wss:// URL",
+                    agent.name
+                );
             }
             if agent.harness == Harness::Custom && agent.command.is_none() {
                 bail!("agent `{}`: a custom harness needs `command`", agent.name);
@@ -163,6 +177,11 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The relay `agent` connects and publishes to.
+    pub fn relay_for<'a>(&'a self, agent: &'a Agent) -> &'a str {
+        agent.relay.as_deref().unwrap_or(&self.relay)
     }
 
     #[cfg(test)]
@@ -249,6 +268,10 @@ fn read_trimmed(path: &Path) -> Result<String> {
     Ok(text)
 }
 
+fn is_relay_url(value: &str) -> bool {
+    value.starts_with("wss://") || value.starts_with("ws://")
+}
+
 pub fn check_hex_pubkey(value: &str) -> Result<()> {
     if value.len() != 64 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("expected a 64-character hex public key");
@@ -317,6 +340,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_may_work_in_another_community() {
+        let config = parse(
+            "[[agent]]\nname = \"opus\"\nharness = \"claude\"\nworkspace = \"/w\"\n\
+             [[agent]]\nname = \"opus-c2\"\nharness = \"claude\"\nworkspace = \"/w2\"\n\
+             relay = \"wss://other.example\"\nkey = \"opus.key\"",
+        )
+        .unwrap();
+        assert_eq!(
+            config.relay_for(config.agent("opus").unwrap()),
+            "wss://relay.example"
+        );
+        assert_eq!(
+            config.relay_for(config.agent("opus-c2").unwrap()),
+            "wss://other.example"
+        );
+    }
+
+    #[test]
     fn asking_modes_are_flagged() {
         let config = parse(
             "[[agent]]\nname = \"c\"\nharness = \"claude\"\nworkspace = \"/w\"\npermission_mode = \"default\"",
@@ -333,6 +374,7 @@ mod tests {
             "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\npermission_mode = \"auto\"",
             "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nmemory_max = \"lots\"",
             "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nenv = { BUZZ_PRIVATE_KEY = \"x\" }",
+            "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nrelay = \"https://x.example\"",
         ] {
             assert!(parse(&format!("[[agent]]\n{agent}")).is_err(), "{agent}");
         }
