@@ -38,7 +38,12 @@ header for the variables):
   2.1.220 it bundles breaks auto mode on Sonnet. One copy serves every Claude
   agent; after it changes, restart them;
 - `~/.config/buzz-agents/imagine/`: `imagine` with its ini files (it keeps its
-  sign-in, `config.ini`, beside the exe).
+  sign-in, `config.ini`, beside the exe);
+- `~/.grok/`: the Grok Build CLI for the grok agent, from xAI's installer
+  (`curl -fsSL https://x.ai/cli/install.sh | bash`), only when it's missing;
+  it updates itself. Skip it with `--no-grok`. The installer adds
+  `~/.grok/bin` to `PATH` in `~/.bashrc`, so `grok` works in a new terminal;
+  the agents use the full path and need no restart for it.
 
 A binary is replaced only when it differs, so running the script again is the
 update: afterwards it runs `buzz-agents restart --changed`, which restarts only
@@ -61,6 +66,8 @@ Copy [agents.example.toml](agents.example.toml) to
    - Codex: `codex login`.
    - mage: its `config.ini` in `MAGE_HOME`.
    - imagine: `~/.config/buzz-agents/imagine/imagine login --no-browser`.
+   - Grok: `~/.grok/bin/grok login --device-auth`. It renews itself with a
+     refresh token; xAI's 7-day limit likely applies only when it goes unused.
 4. `buzz-agents check` reads every key and secret without starting anything.
 
 At start the supervisor publishes each agent's profile (kind 0): `name`,

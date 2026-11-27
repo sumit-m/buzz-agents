@@ -2,7 +2,7 @@
 # Builds and installs buzz-agents and the agent tools, then restarts the
 # agents whose binaries changed. Run it again to update.
 #
-#   scripts/install.sh [--no-build] [--no-restart]
+#   scripts/install.sh [--no-build] [--no-restart] [--no-grok]
 #
 # Sources (override with the variables):
 #   BUZZ_SRC           sumit-m/buzz checkout (buzz-acp, buzz, git-credential-nostr)
@@ -13,6 +13,8 @@
 # Layout:
 #   PREFIX   ($HOME/.local/lib/buzz-agents)  bin/ and node/ (the Claude adapter)
 #   CONFIG   ($HOME/.config/buzz-agents)     agents.toml, secrets/, mage/, imagine/
+#
+# The Grok CLI comes from xAI's installer into ~/.grok, once; it updates itself.
 #
 # A binary is replaced only when its contents differ, by rename, so running
 # agents keep their old copy until restarted and `restart --changed` restarts
@@ -33,11 +35,12 @@ CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.63.0}"
 # whose auto mode fails on Sonnet; npm overrides raise it, one copy for all.
 CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.332}"
 
-build=1 restart=1
+build=1 restart=1 grok=1
 for arg in "$@"; do
   case "$arg" in
     --no-build) build=0 ;;
     --no-restart) restart=0 ;;
+    --no-grok) grok=0 ;;
     *) echo "unknown option $arg" >&2; exit 1 ;;
   esac
 done
@@ -116,6 +119,14 @@ if [[ "$have_acp" != "$CLAUDE_ACP_VERSION" || "$have_cli" != "$CLAUDE_CODE_SDK_V
       npm install --no-fund --no-audit)
   changed+=("claude-agent-acp $CLAUDE_ACP_VERSION, Claude Code SDK $CLAUDE_CODE_SDK_VERSION")
   echo "Claude Code changed: restart the Claude agents (buzz-agents restart <name>)"
+fi
+
+# The grok agent's CLI. Signing in stays a one-time manual step.
+if [[ $grok == 1 && ! -x "$HOME/.grok/bin/grok" ]]; then
+  echo "installing the Grok CLI"
+  curl -fsSL https://x.ai/cli/install.sh | bash
+  changed+=("grok CLI")
+  echo "sign the Grok CLI in once: ~/.grok/bin/grok login --device-auth"
 fi
 
 if ((${#changed[@]})); then
