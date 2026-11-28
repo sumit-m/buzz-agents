@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use buzz_ws_client::NostrWsConnection;
-use nostr::{EventBuilder, Keys, Kind};
+use nostr::{EventBuilder, Keys, Kind, Tag};
 use serde_json::json;
 use tracing::{info, warn};
 
@@ -40,11 +40,13 @@ fn default_about(agent: &Agent) -> String {
     }
 }
 
-async fn publish(relay: &str, keys: &Keys, content: String) -> Result<()> {
-    let mut conn = NostrWsConnection::connect_authenticated(relay, keys, None)
+async fn publish(relay: &str, keys: &Keys, content: String, auth: Option<Tag>) -> Result<()> {
+    let mut conn = NostrWsConnection::connect_authenticated(relay, keys, auth.as_ref())
         .await
         .context("connecting")?;
-    let event = EventBuilder::new(Kind::Custom(0), content).sign_with_keys(keys)?;
+    let event = EventBuilder::new(Kind::Custom(0), content)
+        .tags(auth)
+        .sign_with_keys(keys)?;
     let ok = conn.send_event(event).await?;
     anyhow::ensure!(ok.accepted, "refused: {}", ok.message);
     Ok(())
@@ -61,10 +63,14 @@ pub fn spawn(config: &Config, agent: &Agent, key: &str) {
     };
     let relay = config.relay_for(agent).to_string();
     let content = profile_content(agent);
+    // The owner's attestation, so clients show the agent as theirs.
+    let auth = config
+        .attestation_of(agent)
+        .and_then(|tag| buzz_sdk::nip_oa::parse_auth_tag(&tag).ok());
     tokio::spawn(async move {
         let mut backoff = Duration::from_secs(2);
         loop {
-            match publish(&relay, &keys, content.clone()).await {
+            match publish(&relay, &keys, content.clone(), auth.clone()).await {
                 Ok(()) => {
                     info!("profile published");
                     return;

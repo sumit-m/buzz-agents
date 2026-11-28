@@ -21,6 +21,11 @@ pub struct Config {
     /// Where each agent user's home is: `<homes>/buzz-<key>`.
     #[serde(default = "default_homes")]
     pub homes: PathBuf,
+    /// Public, per key: `<key stem>.pub` (written by install) and the
+    /// owner's attestation `<key stem>.tag` (written by the API when the
+    /// owner adds the agent to Agents in the web app).
+    #[serde(default = "default_auth")]
+    pub auth: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub status: Option<StatusBot>,
@@ -119,6 +124,10 @@ fn default_secrets() -> PathBuf {
 
 fn default_homes() -> PathBuf {
     "/var/lib/buzz-agents".into()
+}
+
+fn default_auth() -> PathBuf {
+    "/etc/buzz-agents/auth".into()
 }
 
 fn default_status_key() -> String {
@@ -254,7 +263,11 @@ impl Config {
     /// `value` with a leading `~/` made the agent's home.
     pub fn expand(&self, agent: &Agent, value: &str) -> String {
         match value.strip_prefix("~/") {
-            Some(rest) => self.home_for(agent).join(rest).to_string_lossy().into_owned(),
+            Some(rest) => self
+                .home_for(agent)
+                .join(rest)
+                .to_string_lossy()
+                .into_owned(),
             None => value.to_string(),
         }
     }
@@ -270,6 +283,41 @@ impl Config {
             }
         }
         read_private(&self.secrets.join(name))
+    }
+
+    /// The agent's public key, as install recorded it.
+    pub fn pubkey_of(&self, agent: &Agent) -> Option<String> {
+        let path = self.auth.join(format!("{}.pub", agent.key_stem()));
+        let text = std::fs::read_to_string(path).ok()?;
+        let pubkey = text.trim();
+        check_hex_pubkey(pubkey).ok()?;
+        Some(pubkey.to_lowercase())
+    }
+
+    /// The owner's attestation of the agent's key (NIP-OA `auth` tag JSON),
+    /// when one is kept and it is the configured owner's and valid.
+    pub fn attestation_of(&self, agent: &Agent) -> Option<String> {
+        let pubkey = self.pubkey_of(agent)?;
+        let path = self.auth.join(format!("{}.tag", agent.key_stem()));
+        let tag = std::fs::read_to_string(path).ok()?;
+        self.check_attestation(&pubkey, tag.trim()).ok()
+    }
+
+    /// `tag` (NIP-OA `auth` tag JSON) when the configured owner signed it for
+    /// `pubkey`.
+    pub fn check_attestation(&self, pubkey: &str, tag: &str) -> Result<String> {
+        let agent = nostr::PublicKey::from_hex(pubkey).context("agent public key")?;
+        let owner = buzz_sdk::nip_oa::verify_auth_tag(tag, &agent)
+            .map_err(|e| anyhow::anyhow!("attestation: {e}"))?;
+        if owner.to_hex() != self.owner.to_lowercase() {
+            bail!("the attestation is not the owner's");
+        }
+        Ok(tag.to_string())
+    }
+
+    /// Kept while the owner has removed the agent in the web app.
+    pub fn removed_marker(&self, agent: &Agent) -> PathBuf {
+        self.auth.join(format!("{}.removed", agent.name))
     }
 
     /// A harness login kept in the agent's home.
@@ -295,6 +343,12 @@ impl Agent {
         self.key
             .clone()
             .unwrap_or_else(|| format!("{}.key", self.name))
+    }
+
+    /// The key file's name without `.key`: `opus` for `opus.key`.
+    pub fn key_stem(&self) -> String {
+        let key = self.key_name();
+        key.strip_suffix(".key").unwrap_or(&key).to_string()
     }
 
     pub fn permission_mode(&self) -> Option<&str> {
@@ -436,10 +490,7 @@ pub mod tests {
         let c2 = config.agent("opus-c2").unwrap();
         assert_eq!(config.user_for(opus), "buzz-opus");
         assert_eq!(config.user_for(c2), "buzz-opus");
-        assert_eq!(
-            config.users(),
-            ["buzz-grok", "buzz-opus", "buzz-status"]
-        );
+        assert_eq!(config.users(), ["buzz-grok", "buzz-opus", "buzz-status"]);
         assert_eq!(
             config.workspace_for(c2),
             Path::new("/var/lib/buzz-agents/buzz-opus/workspaces/opus-c2")
@@ -455,10 +506,9 @@ pub mod tests {
 
     #[test]
     fn asking_modes_are_flagged() {
-        let config = parse(
-            "[[agent]]\nname = \"c\"\nharness = \"claude\"\npermission_mode = \"default\"",
-        )
-        .unwrap();
+        let config =
+            parse("[[agent]]\nname = \"c\"\nharness = \"claude\"\npermission_mode = \"default\"")
+                .unwrap();
         assert!(config.agents[0].permission_warning().is_some());
     }
 

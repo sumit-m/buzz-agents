@@ -18,7 +18,9 @@ use anyhow::{bail, Context, Result};
 use nix::unistd::{chown, Gid, Group, Uid, User};
 
 use crate::config::{Config, Harness};
-use crate::units::{self, ADMIN_GROUP, POLKIT_RULE, STATUS_UNIT, TARGET, UNIT_DIR};
+use crate::units::{
+    self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, STATUS_UNIT, TARGET, UNIT_DIR,
+};
 
 pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Result<()> {
     if !Uid::effective().is_root() {
@@ -31,11 +33,13 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         run("usermod", &["-aG", ADMIN_GROUP, admin])?;
         println!("{admin} is in {ADMIN_GROUP} (new logins pick it up)");
     }
-    let admins = Group::from_name(ADMIN_GROUP)?
-        .context("admin group")?
-        .gid;
+    let admins = Group::from_name(ADMIN_GROUP)?.context("admin group")?.gid;
 
-    for dir in ["/opt/buzz-agents", "/opt/buzz-agents/bin", "/etc/buzz-agents"] {
+    for dir in [
+        "/opt/buzz-agents",
+        "/opt/buzz-agents/bin",
+        "/etc/buzz-agents",
+    ] {
         directory(Path::new(dir), Uid::from_raw(0), admins, 0o2775)?;
     }
     directory(&config.secrets, Uid::from_raw(0), admins, 0o2770)?;
@@ -44,30 +48,31 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         std::fs::copy(config_path, installed_config)?;
         chown(installed_config, Some(Uid::from_raw(0)), Some(admins))?;
         std::fs::set_permissions(installed_config, std::fs::Permissions::from_mode(0o664))?;
-        println!("copied {} to {}", config_path.display(), installed_config.display());
+        println!(
+            "copied {} to {}",
+            config_path.display(),
+            installed_config.display()
+        );
     }
 
     for user in config.users() {
         let home = config.home_of(&user);
-        if User::from_name(&user)?.is_none() {
-            run(
-                "useradd",
-                &[
-                    "--system",
-                    "--user-group",
-                    "--no-create-home",
-                    "--home-dir",
-                    &home.to_string_lossy(),
-                    "--shell",
-                    "/usr/sbin/nologin",
-                    &user,
-                ],
-            )?;
-            println!("created user {user}");
-        }
+        system_user(&user, &home.to_string_lossy())?;
         let uid = User::from_name(&user)?.context("just created")?.uid;
         directory(&home, uid, admins, 0o2770)?;
     }
+    system_user(API_USER, "/nonexistent")?;
+    let api = User::from_name(API_USER)?.context("created above")?.uid;
+    // Public: each key's public key, and the owner's attestation the API keeps.
+    directory(&config.auth, api, admins, 0o2775)?;
+    for agent in &config.agents {
+        let keys = nostr::Keys::parse(&config.read_secret(&agent.key_name())?)
+            .with_context(|| format!("key {}", agent.key_name()))?;
+        let path = config.auth.join(format!("{}.pub", agent.key_stem()));
+        write(&path, &format!("{}\n", keys.public_key().to_hex()))?;
+        chown(&path, Some(Uid::from_raw(0)), Some(admins))?;
+    }
+
     // mage and imagine keep their binary beside the files they rewrite
     // (config.ini, queue, logs): install.sh puts the binary there, the agent
     // writes the rest.
@@ -81,13 +86,25 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     }
 
     let unit_dir = Path::new(UNIT_DIR);
-    write(&unit_dir.join("buzz-agent@.service"), &units::template(installed_config))?;
+    write(
+        &unit_dir.join("buzz-agent@.service"),
+        &units::template(installed_config),
+    )?;
     write(&unit_dir.join(TARGET), &units::target())?;
+    write(&unit_dir.join(API_SOCKET), &units::api_socket())?;
+    write(
+        &unit_dir.join(API_UNIT),
+        &units::api_unit(config, installed_config),
+    )?;
     match units::status_unit(config, installed_config) {
         Some(text) => write(&unit_dir.join(STATUS_UNIT), &text)?,
         None => remove(&unit_dir.join(STATUS_UNIT))?,
     }
-    let wanted: Vec<String> = config.agents.iter().map(|a| units::unit_name(&a.name)).collect();
+    let wanted: Vec<String> = config
+        .agents
+        .iter()
+        .map(|a| units::unit_name(&a.name))
+        .collect();
     for agent in &config.agents {
         let dir = unit_dir.join(format!("{}.d", units::unit_name(&agent.name)));
         std::fs::create_dir_all(&dir)?;
@@ -95,13 +112,21 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     }
     let stale = stale_instances(unit_dir, &wanted)?;
     for unit in &stale {
-        let _ = Command::new("systemctl").args(["disable", "--now", unit]).status();
+        let _ = Command::new("systemctl")
+            .args(["disable", "--now", unit])
+            .status();
         std::fs::remove_dir_all(unit_dir.join(format!("{unit}.d")))?;
         println!("removed {unit}");
     }
     write(
         Path::new(POLKIT_RULE),
-        &units::polkit_rule(config.status_user().as_deref()),
+        &units::polkit_rule(
+            &config
+                .status_user()
+                .into_iter()
+                .chain([API_USER.to_string()])
+                .collect::<Vec<_>>(),
+        ),
     )?;
 
     run("systemctl", &["daemon-reload"])?;
@@ -111,10 +136,33 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     }
     enable.extend(wanted.iter().map(String::as_str));
     run("systemctl", &enable)?;
+    run("systemctl", &["enable", "--now", API_SOCKET])?;
+    // A running API keeps the old binary and units until restarted.
+    run("systemctl", &["try-restart", API_UNIT])?;
     println!(
         "installed {} agent unit(s); start them with `systemctl start {TARGET}`",
         wanted.len()
     );
+    Ok(())
+}
+
+fn system_user(name: &str, home: &str) -> Result<()> {
+    if User::from_name(name)?.is_none() {
+        run(
+            "useradd",
+            &[
+                "--system",
+                "--user-group",
+                "--no-create-home",
+                "--home-dir",
+                home,
+                "--shell",
+                "/usr/sbin/nologin",
+                name,
+            ],
+        )?;
+        println!("created user {name}");
+    }
     Ok(())
 }
 

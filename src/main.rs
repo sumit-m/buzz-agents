@@ -1,3 +1,4 @@
+mod api;
 mod chat;
 mod config;
 mod install;
@@ -33,6 +34,12 @@ enum Cmd {
     Run { name: String },
     /// Run the status bot (what its unit runs).
     StatusBot,
+    /// Answer the web app's Server agents requests (what its unit runs).
+    Api {
+        /// Listen here instead of on the socket systemd passes.
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
     /// Check the config, keys, logins and commands without starting anything.
     Check,
     /// Show each agent's state.
@@ -101,6 +108,7 @@ async fn main() -> Result<()> {
             std::process::exit(code);
         }
         Cmd::StatusBot => status_bot(config).await,
+        Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
@@ -198,14 +206,20 @@ fn check(config: &Config) -> Result<()> {
             .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into))
     };
     if let Some(status) = &config.status {
-        report(format!("status bot key `{}`", status.key), key_ok(&status.key));
+        report(
+            format!("status bot key `{}`", status.key),
+            key_ok(&status.key),
+        );
     }
     for user in config.users() {
         report(
             format!("user {user}, home {}", config.home_of(&user).display()),
             nix::unistd::User::from_name(&user)
                 .map_err(Into::into)
-                .and_then(|u| u.map(|_| ()).context("missing: run `sudo buzz-agents install`"))
+                .and_then(|u| {
+                    u.map(|_| ())
+                        .context("missing: run `sudo buzz-agents install`")
+                })
                 .and_then(|()| {
                     std::fs::metadata(config.home_of(&user))
                         .map(|_| ())
@@ -229,7 +243,11 @@ fn check(config: &Config) -> Result<()> {
             key_ok(&agent.key_name()),
         );
         let command = config.expand(agent, &agent.command());
-        let agent_path = agent.env.get("PATH").cloned().unwrap_or_else(|| path.clone());
+        let agent_path = agent
+            .env
+            .get("PATH")
+            .cloned()
+            .unwrap_or_else(|| path.clone());
         report(
             format!("{}: harness {command}", agent.name),
             run::resolve(&command, &agent_path)

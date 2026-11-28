@@ -25,6 +25,12 @@ host. An agent that should reach more runs outside Buzz.
   read agent homes and restart agents without sudo. Agents aren't in it.
 - **Status** from the shell (`buzz-agents status`) or in chat, from an
   optional status identity (`@agents`), itself a unit as `buzz-status`.
+- **The web app** (buzz-web's Server agents plugin) lists the agents in
+  Agents as their owner's, through `buzz-agents api`: a unit as its own
+  user, `buzz-agents-api`, with no key. It answers only requests the owner
+  signed (NIP-98), keeps the owner's attestation of each key (NIP-OA) and
+  restarts agents through polkit. An attested agent carries it as
+  `BUZZ_AUTH_TAG` and in its profile.
 
 ## Layout
 
@@ -35,6 +41,8 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/agents.toml` | root:admins `664` | the config (no secrets) |
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
 | `/etc/buzz-agents/updated` | admins | when `install.sh` last replaced what each agent runs |
+| `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.removed` for an agent deleted in the web app |
+| `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state, skills and sign-ins; mage's and imagine's binary with their files in `mage/`, `imagine/`; grok in `.grok/` |
 
 Agents' files are group-readable and writable (`UMask=0007`), so admins can
@@ -141,3 +149,21 @@ systemctl start buzz-agents.target   # or stop
 
 In chat, the owner mentions the status identity: `@agents` (status),
 `@agents restart opus`, `@agents restart changed`, `@agents help`.
+
+### In the web app
+
+Settings → Server agents lists the agents running for the community you're
+in; **Add** puts one in Agents as yours, so New message can start a DM with
+it. Adding signs your attestation of its key in the browser and hands it to
+the API, which keeps it and restarts that key's agents to carry it. One key
+in two communities is added once in each (the attestation is shared).
+
+Names and pictures stay in `agents.toml`. **Delete** in Agents takes the
+agent out of every channel and archives it in that community, and stops it on
+the server, where it stays off (`/etc/buzz-agents/auth/<agent>.removed`)
+until it's added again; its key, home and config stay. Adding it again
+unarchives it; add it back to its channels by hand.
+
+The API, for reference (`/server-agents/agents`, Host = the community):
+`GET` lists, `POST <pubkey>/activate {auth}`, `<pubkey>/profile
+{name,picture}`, `<pubkey>/remove`.

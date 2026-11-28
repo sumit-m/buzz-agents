@@ -12,6 +12,7 @@ owner = "0000000000000000000000000000000000000000000000000000000000000000"
 # buzz_acp = "/opt/buzz-agents/bin/buzz-acp"
 # secrets = "/etc/buzz-agents/secrets"
 # homes = "/var/lib/buzz-agents"
+# auth = "/etc/buzz-agents/auth"   # public keys and the owner's attestations
 
 # Passed to every agent, on top of HOME, USER, LANG and TZ from its unit.
 [env]

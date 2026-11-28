@@ -16,6 +16,10 @@ use crate::config::{parse_size, Config, DEFAULT_CONFIG};
 pub const ADMIN_GROUP: &str = "buzz-agents-admin";
 pub const TARGET: &str = "buzz-agents.target";
 pub const STATUS_UNIT: &str = "buzz-agents-status.service";
+/// The web app's requests (`buzz-agents api`), as its own keyless user.
+pub const API_USER: &str = "buzz-agents-api";
+pub const API_SOCKET: &str = "buzz-agents-api.socket";
+pub const API_UNIT: &str = "buzz-agents-api.service";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-buzz-agents.rules";
 pub const BIN: &str = "/opt/buzz-agents/bin/buzz-agents";
@@ -93,7 +97,10 @@ LoadCredential={key}:{secrets}/{key}
         secrets = config.secrets.display(),
     );
     if let Some(max) = &agent.memory_max {
-        text.push_str(&format!("MemoryMax={}\n", parse_size(max).expect("validated")));
+        text.push_str(&format!(
+            "MemoryMax={}\n",
+            parse_size(max).expect("validated")
+        ));
     }
     text
 }
@@ -132,6 +139,48 @@ WantedBy={TARGET}
     ))
 }
 
+/// systemd holds the API's socket; only Caddy (which mounts its folder) and
+/// root reach it.
+pub fn api_socket() -> String {
+    "# Written by `buzz-agents install`: the web app's requests.
+[Unit]
+Description=Buzz agents API (socket)
+
+[Socket]
+ListenStream=/run/buzz-agents-api/api.sock
+SocketMode=0660
+DirectoryMode=0750
+
+[Install]
+WantedBy=sockets.target
+"
+    .to_string()
+}
+
+/// The API holds no key: it checks the owner's signatures, keeps their
+/// attestations in `auth` and restarts agents through polkit.
+pub fn api_unit(config: &Config, config_path: &Path) -> String {
+    format!(
+        "# Written by `buzz-agents install`: the web app's requests.
+[Unit]
+Description=Buzz agents API
+Requires={API_SOCKET}
+
+[Service]
+Type=exec
+User={API_USER}
+Group={API_USER}
+ExecStart={BIN} --config {config} api
+ReadWritePaths={auth}
+Restart=on-failure
+RestartSec=5
+UMask=0022
+{HARDENING}",
+        config = config_path.display(),
+        auth = config.auth.display(),
+    )
+}
+
 pub fn target() -> String {
     format!(
         "# Written by `buzz-agents install`: every agent and the status bot.
@@ -146,19 +195,20 @@ WantedBy={}
     )
 }
 
-/// The admin group and the status bot may start, stop and restart the agent
-/// units; nothing else, and no other units.
-pub fn polkit_rule(status_user: Option<&str>) -> String {
-    let status = status_user
+/// The admin group, the status bot and the API may start, stop and restart
+/// the agent units; nothing else, and no other units.
+pub fn polkit_rule(users: &[String]) -> String {
+    let status: String = users
+        .iter()
         .map(|u| format!(" || subject.user == \"{u}\""))
-        .unwrap_or_default();
+        .collect();
     format!(
         "// Written by `buzz-agents install`.
 polkit.addRule(function (action, subject) {{
   if (action.id != \"org.freedesktop.systemd1.manage-units\") return;
   var unit = action.lookup(\"unit\") || \"\";
   var verb = action.lookup(\"verb\") || \"\";
-  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{STATUS_UNIT}\";
+  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{STATUS_UNIT}\" || unit == \"{API_UNIT}\";
   var verbs = [\"start\", \"stop\", \"restart\", \"try-restart\"];
   if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){status})) {{
     return polkit.Result.YES;
@@ -365,6 +415,21 @@ pub async fn restart(config: &Config, selection: &Selection) -> Result<Vec<Strin
     Ok(names)
 }
 
+pub async fn stop(name: &str) -> Result<()> {
+    let output = Command::new("systemctl")
+        .args(["stop", &unit_name(name)])
+        .output()
+        .await
+        .context("running systemctl stop")?;
+    if !output.status.success() {
+        bail!(
+            "systemctl stop: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 pub fn default_config_path() -> &'static Path {
     Path::new(DEFAULT_CONFIG)
 }
@@ -442,8 +507,8 @@ mod tests {
 
     #[test]
     fn the_rule_names_only_agent_units() {
-        let rule = polkit_rule(Some("buzz-status"));
-        assert!(rule.contains("subject.isInGroup(\"buzz-agents-admin\") || subject.user == \"buzz-status\""));
+        let rule = polkit_rule(&["buzz-status".into(), API_USER.into()]);
+        assert!(rule.contains("subject.isInGroup(\"buzz-agents-admin\") || subject.user == \"buzz-status\" || subject.user == \"buzz-agents-api\""));
         assert!(rule.contains("unit.indexOf(\"buzz-agent@\") == 0"));
     }
 

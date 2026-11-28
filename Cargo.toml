@@ -8,6 +8,9 @@ description = "Runs one buzz-acp per configured agent on a Linux server"
 
 [dependencies]
 anyhow = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 clap = { version = "4", features = ["derive"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 nix = { version = "0.31", default-features = false, features = ["fs", "user"] }

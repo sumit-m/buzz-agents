@@ -28,6 +28,11 @@ const INHERITED_ENV: [&str; 8] = [
 
 pub async fn run(config: &Config, name: &str) -> Result<i32> {
     let agent = config.agent(name)?;
+    if config.removed_marker(agent).exists() {
+        // A clean exit: systemd doesn't start it again.
+        warn!("removed in the web app; add it there again to start it");
+        return Ok(0);
+    }
     if let Some(warning) = agent.permission_warning() {
         warn!("{warning}");
     }
@@ -66,9 +71,8 @@ fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Resul
         .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     let agent_command = resolve(&config.expand(agent, &agent.command()), &path)
         .with_context(|| format!("harness command `{}` not found", agent.command()))?;
-    let buzz_acp = resolve(&config.buzz_acp.to_string_lossy(), &path).with_context(|| {
-        format!("buzz-acp not found at `{}`", config.buzz_acp.display())
-    })?;
+    let buzz_acp = resolve(&config.buzz_acp.to_string_lossy(), &path)
+        .with_context(|| format!("buzz-acp not found at `{}`", config.buzz_acp.display()))?;
 
     let mut command = Command::new(buzz_acp);
     command.env_clear();
@@ -92,6 +96,10 @@ fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Resul
         // buzz-acp signs git commits with it.
         .env("BUZZ_ACP_DISPLAY_NAME", agent.shown_name())
         .env("BUZZ_PRIVATE_KEY", key);
+    // Shows the agent as its owner's, in Agents and to the relay.
+    if let Some(tag) = config.attestation_of(agent) {
+        command.env("BUZZ_AUTH_TAG", tag);
+    }
     if let Some(mode) = agent.permission_mode() {
         command.env("BUZZ_ACP_PERMISSION_MODE", mode);
     }
