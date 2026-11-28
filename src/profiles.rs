@@ -1,8 +1,8 @@
 //! Each agent's profile (kind 0) on its relay: its name, a line about it, and
 //! `is_agent`, so clients can find it by name when mentioning and show it as
 //! an agent. buzz-acp publishes none, and a desktop client that would have
-//! made one isn't involved on a server. Sent once per supervisor start,
-//! retried until the relay accepts it.
+//! made one isn't involved on a server. Sent each time the agent's unit
+//! starts, retried until the relay accepts it.
 
 use std::time::Duration;
 
@@ -50,37 +50,31 @@ async fn publish(relay: &str, keys: &Keys, content: String) -> Result<()> {
     Ok(())
 }
 
-/// Publishes every agent's profile, each retrying with backoff until accepted.
-pub fn spawn_all(config: &Config) {
-    for agent in &config.agents {
-        let keys = match config
-            .read_secret(&agent.key_name())
-            .and_then(|key| Keys::parse(&key).map_err(Into::into))
-        {
-            Ok(keys) => keys,
-            Err(e) => {
-                warn!("[{}] no profile: {e:#}", agent.name);
-                continue;
-            }
-        };
-        let relay = config.relay_for(agent).to_string();
-        let name = agent.name.clone();
-        let content = profile_content(agent);
-        tokio::spawn(async move {
-            let mut backoff = Duration::from_secs(2);
-            loop {
-                match publish(&relay, &keys, content.clone()).await {
-                    Ok(()) => {
-                        info!("[{name}] profile published");
-                        return;
-                    }
-                    Err(e) => warn!("[{name}] profile not published: {e:#}"),
+/// Publishes the agent's profile, retrying with backoff until accepted.
+pub fn spawn(config: &Config, agent: &Agent, key: &str) {
+    let keys = match Keys::parse(key) {
+        Ok(keys) => keys,
+        Err(e) => {
+            warn!("no profile: {e:#}");
+            return;
+        }
+    };
+    let relay = config.relay_for(agent).to_string();
+    let content = profile_content(agent);
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(2);
+        loop {
+            match publish(&relay, &keys, content.clone()).await {
+                Ok(()) => {
+                    info!("profile published");
+                    return;
                 }
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(300));
+                Err(e) => warn!("profile not published: {e:#}"),
             }
-        });
-    }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(300));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -93,7 +87,6 @@ mod tests {
             r#"
             name = "mage"
             harness = "mage"
-            workspace = "/tmp/mage"
             "#,
         )
         .unwrap();
@@ -111,7 +104,6 @@ mod tests {
             name = "opus-c2"
             display_name = "opus"
             harness = "claude"
-            workspace = "/tmp/opus-c2"
             "#,
         )
         .unwrap();

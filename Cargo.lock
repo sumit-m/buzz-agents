@@ -211,8 +211,6 @@ dependencies = [
  "buzz-sdk",
  "buzz-ws-client",
  "clap",
- "futures-util",
- "libc",
  "nix",
  "nostr",
  "rustls",
@@ -224,7 +222,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

@@ -4,8 +4,9 @@
 #
 #   server/restore.sh <backup set folder> --yes [--config]
 #
-# --config also puts back ~/.config/buzz-server and ~/.config/buzz-agents
-# (for a new machine); without it the current config is kept.
+# --config also puts back ~/.config/buzz-server and /etc/buzz-agents (for a
+# new machine, after `sudo buzz-agents install`); without it the current
+# config is kept.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 up="$here/up.sh"
@@ -39,6 +40,7 @@ set_dir="$(cd "$set_dir" && pwd)"
 if ((config)); then
   echo "config"
   tar -C "$HOME" -xzf "$set_dir/config.tar.gz"
+  tar -C / -xzf "$set_dir/agents.tar.gz"
 fi
 
 env_file="${BUZZ_SERVER_ENV:-$HOME/.config/buzz-server/.env}"

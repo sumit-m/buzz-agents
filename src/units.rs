@@ -1,0 +1,474 @@
+//! The agents as systemd units: one `buzz-agent@<name>` per agent, run as its
+//! key's Unix user, plus the status bot. `install` writes these files; status
+//! and restarts go through `systemctl` (a polkit rule lets the admin group and
+//! the status bot restart agents without sudo).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+use crate::config::{parse_size, Config, DEFAULT_CONFIG};
+
+pub const ADMIN_GROUP: &str = "buzz-agents-admin";
+pub const TARGET: &str = "buzz-agents.target";
+pub const STATUS_UNIT: &str = "buzz-agents-status.service";
+pub const UNIT_DIR: &str = "/etc/systemd/system";
+pub const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-buzz-agents.rules";
+pub const BIN: &str = "/opt/buzz-agents/bin/buzz-agents";
+/// When `install.sh` last replaced something each agent runs: `<agent>
+/// <unix seconds>` lines, compared with each unit's start.
+pub const UPDATED: &str = "/etc/buzz-agents/updated";
+
+pub fn unit_name(agent: &str) -> String {
+    format!("buzz-agent@{agent}.service")
+}
+
+/// Hardening every agent unit and the status bot share: the host is
+/// read-only and `/home` is gone; only the unit's own home is writable.
+const HARDENING: &str = "\
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# An empty /mnt hides WSL's Windows drives; WSL's resolver config, which
+# /etc/resolv.conf points at, is bound back.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/wsl/resolv.conf
+# Cloud instance metadata (credentials on most VPS providers).
+IPAddressDeny=169.254.169.254
+";
+
+pub fn template(config_path: &Path) -> String {
+    format!(
+        "# Written by `buzz-agents install`; one instance per agent in {config}.
+[Unit]
+Description=Buzz agent %i
+After=network-online.target
+Wants=network-online.target
+PartOf={TARGET}
+
+[Service]
+Type=exec
+ExecStart={BIN} --config {config} run %i
+WorkingDirectory=~
+Restart=on-failure
+RestartSec=2
+RestartSteps=8
+RestartMaxDelaySec=300
+TimeoutStopSec=30
+# The admin group reads and fixes what agents write; no one else does.
+UMask=0007
+{HARDENING}
+[Install]
+WantedBy={TARGET}
+",
+        config = config_path.display()
+    )
+}
+
+/// What differs per agent: its user, home, key and memory ceiling.
+pub fn drop_in(config: &Config, agent: &crate::config::Agent) -> String {
+    let user = config.user_for(agent);
+    let mut text = format!(
+        "# Written by `buzz-agents install` for agent `{name}`.
+[Service]
+User={user}
+Group={user}
+ReadWritePaths={home}
+LoadCredential={key}:{secrets}/{key}
+",
+        name = agent.name,
+        home = config.home_of(&user).display(),
+        key = agent.key_name(),
+        secrets = config.secrets.display(),
+    );
+    if let Some(max) = &agent.memory_max {
+        text.push_str(&format!("MemoryMax={}\n", parse_size(max).expect("validated")));
+    }
+    text
+}
+
+pub fn status_unit(config: &Config, config_path: &Path) -> Option<String> {
+    let status = config.status.as_ref()?;
+    let user = config.status_user()?;
+    Some(format!(
+        "# Written by `buzz-agents install`: the `@{name}` chat identity.
+[Unit]
+Description=Buzz agents status bot
+After=network-online.target
+Wants=network-online.target
+PartOf={TARGET}
+
+[Service]
+Type=exec
+User={user}
+Group={user}
+ExecStart={BIN} --config {config} status-bot
+WorkingDirectory=~
+ReadWritePaths={home}
+LoadCredential={key}:{secrets}/{key}
+Restart=on-failure
+RestartSec=5
+UMask=0007
+{HARDENING}
+[Install]
+WantedBy={TARGET}
+",
+        name = status.name,
+        config = config_path.display(),
+        home = config.home_of(&user).display(),
+        key = status.key,
+        secrets = config.secrets.display(),
+    ))
+}
+
+pub fn target() -> String {
+    format!(
+        "# Written by `buzz-agents install`: every agent and the status bot.
+[Unit]
+Description=Buzz agents
+Wants=network-online.target
+
+[Install]
+WantedBy={}
+",
+        "multi-user.target"
+    )
+}
+
+/// The admin group and the status bot may start, stop and restart the agent
+/// units; nothing else, and no other units.
+pub fn polkit_rule(status_user: Option<&str>) -> String {
+    let status = status_user
+        .map(|u| format!(" || subject.user == \"{u}\""))
+        .unwrap_or_default();
+    format!(
+        "// Written by `buzz-agents install`.
+polkit.addRule(function (action, subject) {{
+  if (action.id != \"org.freedesktop.systemd1.manage-units\") return;
+  var unit = action.lookup(\"unit\") || \"\";
+  var verb = action.lookup(\"verb\") || \"\";
+  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{STATUS_UNIT}\";
+  var verbs = [\"start\", \"stop\", \"restart\", \"try-restart\"];
+  if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){status})) {{
+    return polkit.Result.YES;
+  }}
+}});
+"
+    )
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Usage {
+    pub current: Option<u64>,
+    pub peak: Option<u64>,
+    pub max: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStatus {
+    pub name: String,
+    pub harness: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub since: Option<u64>,
+    pub restarts: u32,
+    pub last_exit: Option<String>,
+    pub updated: bool,
+    pub memory: Usage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selection {
+    Names(Vec<String>),
+    Changed,
+    All,
+}
+
+const SHOWN: &str = "Id,ActiveState,SubState,MainPID,ActiveEnterTimestamp,NRestarts,\
+MemoryCurrent,MemoryPeak,MemoryMax,Result,ExecMainCode,ExecMainStatus";
+
+/// `systemctl show` blocks, one property map per unit, in order.
+fn parse_show(text: &str) -> Vec<BTreeMap<String, String>> {
+    text.split("\n\n")
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| {
+            block
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        })
+        .collect()
+}
+
+fn number(props: &BTreeMap<String, String>, key: &str) -> Option<u64> {
+    props.get(key).and_then(|v| v.parse().ok())
+}
+
+fn status_of(
+    name: &str,
+    harness: &str,
+    props: &BTreeMap<String, String>,
+    updated_at: Option<u64>,
+) -> AgentStatus {
+    let active = props.get("ActiveState").map(String::as_str).unwrap_or("");
+    let sub = props.get("SubState").map(String::as_str).unwrap_or("");
+    let state = match (active, sub) {
+        ("active", "running") => "running",
+        ("activating", "auto-restart") => "waiting",
+        ("activating", _) => "starting",
+        ("deactivating", _) => "stopping",
+        ("failed", _) => "failed",
+        _ => "stopped",
+    };
+    let since = props
+        .get("ActiveEnterTimestamp")
+        .and_then(|v| v.strip_prefix('@'))
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|_| state == "running");
+    let result = props.get("Result").map(String::as_str).unwrap_or("success");
+    let last_exit = (result != "success").then(|| {
+        match (
+            props.get("ExecMainCode").map(String::as_str),
+            props.get("ExecMainStatus"),
+        ) {
+            (Some("1"), Some(code)) => format!("{result}, exit code {code}"),
+            (Some("2") | Some("3"), Some(signal)) => format!("{result}, signal {signal}"),
+            _ => result.to_string(),
+        }
+    });
+    let limit = number(props, "MemoryMax").filter(|&m| m < u64::MAX);
+    AgentStatus {
+        name: name.to_string(),
+        harness: harness.to_string(),
+        state: state.into(),
+        pid: number(props, "MainPID")
+            .filter(|&p| p > 0)
+            .map(|p| p as u32),
+        since,
+        restarts: number(props, "NRestarts").unwrap_or_default() as u32,
+        last_exit,
+        updated: matches!((since, updated_at), (Some(s), Some(u)) if u > s),
+        memory: Usage {
+            current: number(props, "MemoryCurrent").filter(|&m| m < u64::MAX),
+            peak: number(props, "MemoryPeak").filter(|&m| m < u64::MAX),
+            max: limit,
+        },
+    }
+}
+
+fn read_updated() -> BTreeMap<String, u64> {
+    std::fs::read_to_string(UPDATED)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (name, at) = line.split_once(' ')?;
+            Some((name.to_string(), at.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// Records that what `names` run was just replaced.
+pub fn mark_updated(names: &[String]) -> Result<()> {
+    let mut updated = read_updated();
+    let now = unix_now();
+    for name in names {
+        updated.insert(name.clone(), now);
+    }
+    let text: String = updated
+        .iter()
+        .map(|(name, at)| format!("{name} {at}\n"))
+        .collect();
+    let tmp = format!("{UPDATED}.new");
+    std::fs::write(&tmp, text).with_context(|| format!("writing {tmp}"))?;
+    std::fs::rename(&tmp, UPDATED).with_context(|| format!("writing {UPDATED}"))
+}
+
+pub async fn status(config: &Config) -> Result<Vec<AgentStatus>> {
+    if config.agents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let units: Vec<String> = config.agents.iter().map(|a| unit_name(&a.name)).collect();
+    let output = Command::new("systemctl")
+        .args(["show", "--timestamp=unix", "-p", SHOWN])
+        .args(&units)
+        .output()
+        .await
+        .context("running systemctl show")?;
+    if !output.status.success() {
+        bail!(
+            "systemctl show: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let blocks = parse_show(&String::from_utf8_lossy(&output.stdout));
+    let updated = read_updated();
+    Ok(config
+        .agents
+        .iter()
+        .zip(blocks)
+        .map(|(agent, props)| {
+            status_of(
+                &agent.name,
+                agent.harness.name(),
+                &props,
+                updated.get(&agent.name).copied(),
+            )
+        })
+        .collect())
+}
+
+/// Restarts the selected agents and returns their names. Unknown names are
+/// an error, so a typo is not silently ignored.
+pub async fn restart(config: &Config, selection: &Selection) -> Result<Vec<String>> {
+    let names: Vec<String> = match selection {
+        Selection::All => config.agents.iter().map(|a| a.name.clone()).collect(),
+        Selection::Names(names) => {
+            for name in names {
+                config.agent(name)?;
+            }
+            names.clone()
+        }
+        Selection::Changed => status(config)
+            .await?
+            .into_iter()
+            .filter(|s| s.updated)
+            .map(|s| s.name)
+            .collect(),
+    };
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let output = Command::new("systemctl")
+        .arg("restart")
+        .args(names.iter().map(|n| unit_name(n)))
+        .output()
+        .await
+        .context("running systemctl restart")?;
+    if !output.status.success() {
+        bail!(
+            "systemctl restart: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(names)
+}
+
+pub fn default_config_path() -> &'static Path {
+    Path::new(DEFAULT_CONFIG)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn format_table(statuses: &[AgentStatus]) -> String {
+    let now = unix_now();
+    let mut out = String::from(
+        "| Agent | State | Up | Restarts | Memory | Last exit |\n|---|---|---|---|---|---|\n",
+    );
+    for s in statuses {
+        let state = match (s.state.as_str(), s.updated) {
+            ("running", true) => "running (update pending)".into(),
+            (state, _) => state.to_string(),
+        };
+        let up = s
+            .since
+            .map(|since| human_duration(now.saturating_sub(since)))
+            .unwrap_or_else(|| "–".into());
+        let memory = match (s.memory.current, s.memory.max) {
+            (Some(cur), Some(max)) => format!("{} / {} MiB", cur >> 20, max >> 20),
+            (Some(cur), None) => format!("{} MiB", cur >> 20),
+            _ => "–".into(),
+        };
+        out.push_str(&format!(
+            "| {} ({}) | {} | {} | {} | {} | {} |\n",
+            s.name,
+            s.harness,
+            state,
+            up,
+            s.restarts,
+            memory,
+            s.last_exit.as_deref().unwrap_or("–")
+        ));
+    }
+    out
+}
+
+fn human_duration(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{}d {}h", s / 86_400, s % 86_400 / 3600),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::parse;
+
+    #[test]
+    fn a_drop_in_runs_the_agent_as_its_key_user() {
+        let config = parse(
+            "[[agent]]\nname = \"opus-c2\"\nharness = \"claude\"\nkey = \"opus.key\"\n\
+             memory_max = \"3G\"",
+        )
+        .unwrap();
+        let text = drop_in(&config, &config.agents[0]);
+        assert!(text.contains("User=buzz-opus\n"));
+        assert!(text.contains("ReadWritePaths=/var/lib/buzz-agents/buzz-opus\n"));
+        assert!(text.contains("LoadCredential=opus.key:/etc/buzz-agents/secrets/opus.key\n"));
+        assert!(text.contains(&format!("MemoryMax={}\n", 3u64 << 30)));
+        let template = template(Path::new("/etc/buzz-agents/agents.toml"));
+        assert!(template.contains("ExecStart=/opt/buzz-agents/bin/buzz-agents --config /etc/buzz-agents/agents.toml run %i\n"));
+        assert!(template.contains("ProtectHome=yes\n"));
+    }
+
+    #[test]
+    fn the_rule_names_only_agent_units() {
+        let rule = polkit_rule(Some("buzz-status"));
+        assert!(rule.contains("subject.isInGroup(\"buzz-agents-admin\") || subject.user == \"buzz-status\""));
+        assert!(rule.contains("unit.indexOf(\"buzz-agent@\") == 0"));
+    }
+
+    #[test]
+    fn show_output_becomes_status() {
+        let text = "Id=buzz-agent@opus.service\nActiveState=active\nSubState=running\nMainPID=42\n\
+ActiveEnterTimestamp=@1000\nNRestarts=3\nMemoryCurrent=1048576\nMemoryPeak=2097152\n\
+MemoryMax=infinity\nResult=success\nExecMainCode=0\nExecMainStatus=0\n\n\
+Id=buzz-agent@mage.service\nActiveState=activating\nSubState=auto-restart\nMainPID=0\n\
+ActiveEnterTimestamp=\nNRestarts=1\nMemoryCurrent=[not set]\nMemoryMax=536870912\n\
+Result=exit-code\nExecMainCode=1\nExecMainStatus=2\n";
+        let blocks = parse_show(text);
+        assert_eq!(blocks.len(), 2);
+        let opus = status_of("opus", "claude", &blocks[0], Some(2000));
+        assert_eq!(opus.state, "running");
+        assert_eq!(opus.pid, Some(42));
+        assert_eq!(opus.since, Some(1000));
+        assert_eq!(opus.restarts, 3);
+        assert!(opus.updated);
+        assert_eq!(opus.memory.current, Some(1 << 20));
+        assert_eq!(opus.memory.max, None);
+        let mage = status_of("mage", "mage", &blocks[1], None);
+        assert_eq!(mage.state, "waiting");
+        assert_eq!(mage.pid, None);
+        assert_eq!(mage.last_exit.as_deref(), Some("exit-code, exit code 2"));
+        assert_eq!(mage.memory.max, Some(512 << 20));
+    }
+}

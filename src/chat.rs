@@ -12,7 +12,8 @@ use nostr::{Event, EventId, Keys, ToBech32};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::supervisor::{format_table, Selection, Supervisor};
+use crate::config::Config;
+use crate::units::{self, format_table, Selection};
 
 const MEMBERS: &str = "status-members";
 const MENTIONS: &str = "status-mentions";
@@ -30,7 +31,7 @@ pub struct Bot {
     pub owner: String,
     pub name: String,
     pub keys: Keys,
-    pub supervisor: Arc<Supervisor>,
+    pub config: Arc<Config>,
 }
 
 impl Bot {
@@ -182,8 +183,11 @@ impl Bot {
         };
         let reply = match command(&event.content) {
             Command::Help => HELP.to_string(),
-            Command::Status => format_table(&self.supervisor.status().await),
-            Command::Restart(selection) => match self.supervisor.restart(&selection).await {
+            Command::Status => match units::status(&self.config).await {
+                Ok(statuses) => format_table(&statuses),
+                Err(e) => format!("{e:#}"),
+            },
+            Command::Restart(selection) => match units::restart(&self.config, &selection).await {
                 Ok(names) if names.is_empty() => "Nothing to restart.".into(),
                 Ok(names) => format!("Restarting {}.", names.join(", ")),
                 Err(e) => format!("{e:#}"),

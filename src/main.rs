@@ -1,27 +1,26 @@
-mod cgroup;
 mod chat;
 mod config;
-mod control;
+mod install;
 mod profiles;
-mod supervisor;
+mod run;
+mod units;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use tokio::signal::unix::{signal, SignalKind};
-use tracing::{info, warn};
+use tracing::warn;
 
 use config::Config;
-use control::{Reply, Request};
-use supervisor::{Selection, Supervisor};
+use units::Selection;
 
-/// Runs one buzz-acp per configured agent and keeps them running.
+/// Buzz server agents: one systemd unit per agent, each as its key's Unix
+/// user (`buzz-agent@<name>`), and the `@agents` status bot.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Config file [default: $BUZZ_AGENTS_CONFIG, else ~/.config/buzz-agents/agents.toml]
+    /// Config file [default: $BUZZ_AGENTS_CONFIG, else /etc/buzz-agents/agents.toml]
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -30,29 +29,47 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Supervise the agents (what the systemd unit runs).
-    Run,
-    /// Check the config, secrets and commands without starting anything.
+    /// Run one agent (what its unit runs).
+    Run { name: String },
+    /// Run the status bot (what its unit runs).
+    StatusBot,
+    /// Check the config, keys, logins and commands without starting anything.
     Check,
-    /// Show each agent's state from the running supervisor.
+    /// Show each agent's state.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Restart agents in the running supervisor.
+    /// Restart agents.
     Restart {
         names: Vec<String>,
         /// Every agent.
         #[arg(long, conflicts_with_all = ["names", "changed"])]
         all: bool,
-        /// Agents whose buzz-acp, harness or watched binaries changed since they started.
+        /// Agents whose binaries were replaced since they started.
         #[arg(long, conflicts_with = "names")]
         changed: bool,
     },
+    /// Record that what these agents run was replaced (install.sh does this).
+    MarkUpdated {
+        names: Vec<String>,
+        /// Every agent of this harness.
+        #[arg(long)]
+        harness: Vec<String>,
+        /// Every agent.
+        #[arg(long)]
+        all: bool,
+    },
     /// Make a new identity key in the secrets folder and print its public key.
     Keygen {
-        /// File name in the secrets folder, e.g. `claude.key`.
+        /// File name in the secrets folder, e.g. `opus.key`.
         name: String,
+    },
+    /// Set up users, folders, units and the polkit rule (run with sudo).
+    Install {
+        /// The user to add to the admin group [default: $SUDO_USER].
+        #[arg(long)]
+        admin: Option<String>,
     },
 }
 
@@ -60,10 +77,7 @@ fn config_path(cli: &Cli) -> PathBuf {
     cli.config
         .clone()
         .or_else(|| std::env::var_os("BUZZ_AGENTS_CONFIG").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            PathBuf::from(home).join(".config/buzz-agents/agents.toml")
-        })
+        .unwrap_or_else(|| units::default_config_path().to_path_buf())
 }
 
 #[tokio::main]
@@ -78,21 +92,24 @@ async fn main() -> Result<()> {
         .without_time()
         .with_target(false)
         .init();
-    let config = Config::load(&config_path(&cli))?;
+    let path = config_path(&cli);
+    let config = Config::load(&path)?;
     match cli.command {
-        Cmd::Run => run(config).await,
+        Cmd::Run { name } => {
+            trust_config_roots(&config);
+            let code = run::run(&config, &name).await?;
+            std::process::exit(code);
+        }
+        Cmd::StatusBot => status_bot(config).await,
         Cmd::Check => check(&config),
         Cmd::Keygen { name } => keygen(&config, &name),
+        Cmd::Install { admin } => install::install(&config, &path, admin),
         Cmd::Status { json } => {
-            let Reply::Status(statuses) =
-                control::call(&control::socket_path(&config), &Request::Status).await?
-            else {
-                anyhow::bail!("unexpected reply");
-            };
+            let statuses = units::status(&config).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&statuses)?);
             } else {
-                print!("{}", supervisor::format_table(&statuses));
+                print!("{}", units::format_table(&statuses));
             }
             Ok(())
         }
@@ -107,67 +124,62 @@ async fn main() -> Result<()> {
                 _ if names.is_empty() => anyhow::bail!("name agents, or pass --all or --changed"),
                 _ => Selection::Names(names),
             };
-            let request = Request::Restart { selection };
-            if let Reply::Restarted(names) =
-                control::call(&control::socket_path(&config), &request).await?
-            {
-                if names.is_empty() {
-                    println!("nothing to restart");
-                } else {
-                    println!("restarting {}", names.join(", "));
-                }
+            let names = units::restart(&config, &selection).await?;
+            if names.is_empty() {
+                println!("nothing to restart");
+            } else {
+                println!("restarted {}", names.join(", "));
             }
             Ok(())
+        }
+        Cmd::MarkUpdated {
+            names,
+            harness,
+            all,
+        } => {
+            let mut chosen: Vec<String> = Vec::new();
+            for agent in &config.agents {
+                if all
+                    || names.contains(&agent.name)
+                    || harness.iter().any(|h| h == agent.harness.name())
+                {
+                    chosen.push(agent.name.clone());
+                }
+            }
+            for name in &names {
+                config.agent(name)?;
+            }
+            units::mark_updated(&chosen)
         }
     }
 }
 
-async fn run(config: Config) -> Result<()> {
+/// The status bot and profiles trust what the agents trust (e.g. a local
+/// authority).
+fn trust_config_roots(config: &Config) {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    // The status bot trusts what the agents trust (e.g. a local authority).
     for var in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
         if let Some(value) = config.env.get(var) {
             std::env::set_var(var, value);
         }
     }
-    let tree = cgroup::Tree::delegated().context("setting up the agents' cgroups")?;
-    match &tree {
-        Some(_) => info!("per-agent memory limits on (delegated cgroup)"),
-        None => info!("no delegated cgroup: agents run without memory limits"),
-    }
-    let config = Arc::new(config);
-    let listener = control::listen(&control::socket_path(&config))?;
-    let bot_keys = match &config.status {
-        Some(status) => {
-            Some(nostr::Keys::parse(&config.read_secret(&status.key)?).context("status bot key")?)
-        }
-        None => None,
+}
+
+async fn status_bot(config: Config) -> Result<()> {
+    trust_config_roots(&config);
+    let status = config
+        .status
+        .as_ref()
+        .context("no [status] section in the config")?;
+    let keys = nostr::Keys::parse(&config.read_secret(&status.key)?).context("status bot key")?;
+    let bot = chat::Bot {
+        relay: config.relay.clone(),
+        owner: config.owner.clone(),
+        name: status.name.clone(),
+        keys,
+        config: Arc::new(config),
     };
-
-    let supervisor = Supervisor::start(config.clone(), tree);
-    profiles::spawn_all(&config);
-    tokio::spawn(control::serve(listener, supervisor.clone()));
-    if let (Some(status), Some(keys)) = (&config.status, bot_keys) {
-        tokio::spawn(
-            chat::Bot {
-                relay: config.relay.clone(),
-                owner: config.owner.clone(),
-                name: status.name.clone(),
-                keys,
-                supervisor: supervisor.clone(),
-            }
-            .run(),
-        );
-    }
-
-    let mut term = signal(SignalKind::terminate())?;
-    let mut int = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = int.recv() => {}
-    }
-    info!("stopping agents");
-    supervisor.shutdown().await;
+    bot.run().await;
     Ok(())
 }
 
@@ -180,28 +192,54 @@ fn check(config: &Config) -> Result<()> {
             println!("FAIL  {what}: {e:#}");
         }
     };
+    let key_ok = |name: &str| {
+        config
+            .read_secret(name)
+            .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into))
+    };
     if let Some(status) = &config.status {
+        report(format!("status bot key `{}`", status.key), key_ok(&status.key));
+    }
+    for user in config.users() {
         report(
-            format!("status bot key `{}`", status.key),
-            config
-                .read_secret(&status.key)
-                .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into)),
+            format!("user {user}, home {}", config.home_of(&user).display()),
+            nix::unistd::User::from_name(&user)
+                .map_err(Into::into)
+                .and_then(|u| u.map(|_| ()).context("missing: run `sudo buzz-agents install`"))
+                .and_then(|()| {
+                    std::fs::metadata(config.home_of(&user))
+                        .map(|_| ())
+                        .context("home not readable")
+                }),
         );
     }
+    let path = config.env.get("PATH").cloned().unwrap_or_default();
+    report(
+        format!("buzz-acp at {}", config.buzz_acp.display()),
+        run::resolve(&config.buzz_acp.to_string_lossy(), &path)
+            .map(|_| ())
+            .context("not found"),
+    );
     for agent in &config.agents {
         report(
             match &agent.relay {
                 Some(relay) => format!("{}: key `{}` on {relay}", agent.name, agent.key_name()),
                 None => format!("{}: key `{}`", agent.name, agent.key_name()),
             },
-            config
-                .read_secret(&agent.key_name())
-                .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into)),
+            key_ok(&agent.key_name()),
         );
-        for (var, secret) in &agent.secrets {
+        let command = config.expand(agent, &agent.command());
+        let agent_path = agent.env.get("PATH").cloned().unwrap_or_else(|| path.clone());
+        report(
+            format!("{}: harness {command}", agent.name),
+            run::resolve(&command, &agent_path)
+                .map(|_| ())
+                .context("not found"),
+        );
+        for (var, file) in &agent.secrets {
             report(
-                format!("{}: {var} from `{secret}`", agent.name),
-                config.read_secret(secret).map(|_| ()),
+                format!("{}: {var} from ~/{file}", agent.name),
+                config.read_home_secret(agent, file).map(|_| ()),
             );
         }
         if let Some(warning) = agent.permission_warning() {
@@ -224,13 +262,12 @@ fn keygen(config: &Config, name: &str) -> Result<()> {
         !name.contains('/') && !name.starts_with('.'),
         "`{name}` must be a plain file name"
     );
-    std::fs::create_dir_all(&config.secrets)?;
     let path = config.secrets.join(name);
     let keys = nostr::Keys::generate();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(0o640)
         .open(&path)
         .with_context(|| format!("creating {}", path.display()))?;
     writeln!(file, "{}", keys.secret_key().to_secret_hex())?;

@@ -4,11 +4,12 @@
 #   minio.tar.gz       relay media (the MinIO volume)
 #   git.tar.gz         relay git data
 #   caddy.tar.gz       Caddy's certificates and its local authority
-#   config.tar.gz      ~/.config/buzz-server and ~/.config/buzz-agents:
-#                      the relay .env and the agents' keys and sign-ins
+#   config.tar.gz      ~/.config/buzz-server: the relay .env
+#   agents.tar.gz      /etc/buzz-agents: the agents' config and Nostr keys
+#                      (harness sign-ins in their homes are redone)
 #   SHA256SUMS, manifest.txt
 # Redis is left out: it holds only presence, rate limits and caches.
-# Agent workspaces are left out: they are clones that can be made again.
+# Agent homes are left out: their workspaces are clones that can be made again.
 #
 # Keeps the newest 7 sets plus the newest set of each of the 4 weeks before.
 # The folder holds keys and tokens, so it is created mode 700.
@@ -60,7 +61,11 @@ for name in minio git caddy; do
 done
 
 echo "config"
-tar -C "$HOME" -czf "$partial/config.tar.gz" .config/buzz-server .config/buzz-agents
+tar -C "$HOME" -czf "$partial/config.tar.gz" .config/buzz-server
+# The agents' config and Nostr keys (harness sign-ins in their homes are
+# signed in again after a restore).
+tar -C / -czf "$partial/agents.tar.gz" etc/buzz-agents
+chmod 600 "$partial/config.tar.gz" "$partial/agents.tar.gz"
 
 {
   echo "created $stamp"

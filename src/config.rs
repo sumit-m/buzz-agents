@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+pub const DEFAULT_CONFIG: &str = "/etc/buzz-agents/agents.toml";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -12,8 +14,13 @@ pub struct Config {
     pub owner: String,
     #[serde(default = "default_buzz_acp")]
     pub buzz_acp: PathBuf,
+    /// The Nostr keys, readable by the admin group only; each agent's unit
+    /// gets its own as a systemd credential.
+    #[serde(default = "default_secrets")]
     pub secrets: PathBuf,
-    pub control_socket: Option<PathBuf>,
+    /// Where each agent user's home is: `<homes>/buzz-<key>`.
+    #[serde(default = "default_homes")]
+    pub homes: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub status: Option<StatusBot>,
@@ -56,6 +63,16 @@ impl Harness {
     fn takes_permission_mode(self) -> bool {
         matches!(self, Harness::Claude | Harness::Codex)
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::Codex => "codex",
+            Harness::Mage => "mage",
+            Harness::Imagine => "imagine",
+            Harness::Custom => "custom",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,29 +84,41 @@ pub struct Agent {
     pub display_name: Option<String>,
     /// The community this agent works in, as its relay's WebSocket URL; the
     /// config's `relay` when unset. One key may serve several communities as
-    /// separate agents, one per relay.
+    /// separate agents, one per relay; they share one Unix user.
     pub relay: Option<String>,
     pub about: Option<String>,
+    /// The harness; a leading `~/` is the agent's home.
     pub command: Option<String>,
-    pub workspace: PathBuf,
+    /// The Nostr key's file name in `secrets`; `<name>.key` when unset. It
+    /// also names the Unix user: `buzz-<key without .key>`.
     pub key: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// Claude Code's `effortLevel`, kept in the workspace's settings.
+    pub effort: Option<String>,
+    /// The unit's `MemoryMax=`.
     pub memory_max: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
+    /// A leading `~/` in a value is the agent's home.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Environment variable name → secret file name.
+    /// Environment variable name → file in the agent's home (a harness
+    /// login, such as the Claude token).
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
-    /// Extra binaries whose update should restart this agent.
-    #[serde(default)]
-    pub watch: Vec<PathBuf>,
 }
 
 fn default_buzz_acp() -> PathBuf {
-    "buzz-acp".into()
+    "/opt/buzz-agents/bin/buzz-acp".into()
+}
+
+fn default_secrets() -> PathBuf {
+    "/etc/buzz-agents/secrets".into()
+}
+
+fn default_homes() -> PathBuf {
+    "/var/lib/buzz-agents".into()
 }
 
 fn default_status_key() -> String {
@@ -101,33 +130,16 @@ fn default_status_name() -> String {
 }
 
 const PERMISSIVE_MODES: [&str; 2] = ["auto", "bypassPermissions"];
+const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut config: Config =
+        let config: Config =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        config.expand();
         config.validate()?;
         Ok(config)
-    }
-
-    fn expand(&mut self) {
-        self.buzz_acp = expand_home(&self.buzz_acp);
-        self.secrets = expand_home(&self.secrets);
-        self.control_socket = self.control_socket.as_deref().map(expand_home);
-        for value in self.env.values_mut() {
-            *value = expand_home_str(value);
-        }
-        for agent in &mut self.agents {
-            agent.workspace = expand_home(&agent.workspace);
-            agent.command = agent.command.as_deref().map(expand_home_str);
-            for value in agent.env.values_mut() {
-                *value = expand_home_str(value);
-            }
-            agent.watch = agent.watch.iter().map(|p| expand_home(p)).collect();
-        }
     }
 
     fn validate(&self) -> Result<()> {
@@ -135,6 +147,9 @@ impl Config {
             bail!("relay must be a ws:// or wss:// URL");
         }
         check_hex_pubkey(&self.owner).context("owner")?;
+        if let Some(status) = &self.status {
+            user_for_key(&status.key).context("status key")?;
+        }
         let mut names = std::collections::BTreeSet::new();
         for agent in &self.agents {
             if agent.name.is_empty()
@@ -148,6 +163,7 @@ impl Config {
             if !names.insert(agent.name.as_str()) {
                 bail!("agent `{}` is listed twice", agent.name);
             }
+            user_for_key(&agent.key_name()).with_context(|| format!("agent `{}`", agent.name))?;
             if agent
                 .relay
                 .as_deref()
@@ -167,6 +183,15 @@ impl Config {
                     agent.name
                 );
             }
+            if let Some(effort) = &agent.effort {
+                if agent.harness != Harness::Claude || !EFFORTS.contains(&effort.as_str()) {
+                    bail!(
+                        "agent `{}`: effort is for claude agents, one of {}",
+                        agent.name,
+                        EFFORTS.join(", ")
+                    );
+                }
+            }
             if let Some(max) = &agent.memory_max {
                 parse_size(max).with_context(|| format!("agent `{}` memory_max", agent.name))?;
             }
@@ -174,6 +199,9 @@ impl Config {
                 if var == "BUZZ_PRIVATE_KEY" {
                     bail!("agent `{}`: the key comes from `key`, not env", agent.name);
                 }
+            }
+            for file in agent.secrets.values() {
+                plain_file_name(file).with_context(|| format!("agent `{}`", agent.name))?;
             }
         }
         Ok(())
@@ -184,36 +212,70 @@ impl Config {
         agent.relay.as_deref().unwrap_or(&self.relay)
     }
 
-    #[cfg(test)]
-    pub fn agent(&self, name: &str) -> Option<&Agent> {
-        self.agents.iter().find(|a| a.name == name)
+    pub fn agent(&self, name: &str) -> Result<&Agent> {
+        self.agents
+            .iter()
+            .find(|a| a.name == name)
+            .with_context(|| format!("no agent named `{name}`"))
     }
 
-    /// A secret file's contents. systemd credentials win over the secrets
-    /// folder, and a folder file anyone else can read is refused.
-    pub fn read_secret(&self, name: &str) -> Result<String> {
-        if name.contains('/') || name.starts_with('.') {
-            bail!("secret name `{name}` must be a plain file name");
+    /// The agent's Unix user.
+    pub fn user_for(&self, agent: &Agent) -> String {
+        user_for_key(&agent.key_name()).expect("validated")
+    }
+
+    pub fn status_user(&self) -> Option<String> {
+        self.status
+            .as_ref()
+            .map(|s| user_for_key(&s.key).expect("validated"))
+    }
+
+    /// Every Unix user the config needs, each once.
+    pub fn users(&self) -> Vec<String> {
+        let mut users: Vec<String> = self.agents.iter().map(|a| self.user_for(a)).collect();
+        users.extend(self.status_user());
+        users.sort();
+        users.dedup();
+        users
+    }
+
+    pub fn home_of(&self, user: &str) -> PathBuf {
+        self.homes.join(user)
+    }
+
+    pub fn home_for(&self, agent: &Agent) -> PathBuf {
+        self.home_of(&self.user_for(agent))
+    }
+
+    pub fn workspace_for(&self, agent: &Agent) -> PathBuf {
+        self.home_for(agent).join("workspaces").join(&agent.name)
+    }
+
+    /// `value` with a leading `~/` made the agent's home.
+    pub fn expand(&self, agent: &Agent, value: &str) -> String {
+        match value.strip_prefix("~/") {
+            Some(rest) => self.home_for(agent).join(rest).to_string_lossy().into_owned(),
+            None => value.to_string(),
         }
+    }
+
+    /// A Nostr key: the unit's credential when there is one, else the secrets
+    /// folder (the admin's `check`). A file anyone can read is refused.
+    pub fn read_secret(&self, name: &str) -> Result<String> {
+        plain_file_name(name)?;
         if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
             let path = Path::new(&dir).join(name);
             if path.exists() {
                 return read_trimmed(&path);
             }
         }
-        let path = self.secrets.join(name);
-        let mode = std::fs::metadata(&path)
-            .with_context(|| format!("secret {}", path.display()))?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            bail!(
-                "secret {} is readable by others (mode {:o}); chmod 600 it",
-                path.display(),
-                mode & 0o777
-            );
-        }
-        read_trimmed(&path)
+        read_private(&self.secrets.join(name))
+    }
+
+    /// A harness login kept in the agent's home.
+    pub fn read_home_secret(&self, agent: &Agent, file: &str) -> Result<String> {
+        plain_file_name(file)?;
+        read_private(&self.home_for(agent).join(file))
     }
 }
 
@@ -252,10 +314,43 @@ impl Agent {
             )
         })
     }
+}
 
-    pub fn memory_max_bytes(&self) -> Option<u64> {
-        self.memory_max.as_deref().and_then(|s| parse_size(s).ok())
+/// `buzz-<key file name without .key>`, a valid Unix user name.
+fn user_for_key(key: &str) -> Result<String> {
+    plain_file_name(key)?;
+    let stem = key.strip_suffix(".key").unwrap_or(key);
+    let user = format!("buzz-{stem}");
+    if user.len() > 32
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        bail!("key `{key}` must be a short lowercase name (it names the Unix user `{user}`)");
     }
+    Ok(user)
+}
+
+fn plain_file_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains('/') || name.starts_with('.') {
+        bail!("`{name}` must be a plain file name");
+    }
+    Ok(())
+}
+
+fn read_private(path: &Path) -> Result<String> {
+    let mode = std::fs::metadata(path)
+        .with_context(|| format!("secret {}", path.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o007 != 0 {
+        bail!(
+            "secret {} is readable by anyone (mode {:o}); chmod 640 it",
+            path.display(),
+            mode & 0o777
+        );
+    }
+    read_trimmed(path)
 }
 
 fn read_trimmed(path: &Path) -> Result<String> {
@@ -299,28 +394,16 @@ pub fn parse_size(value: &str) -> Result<u64> {
     Ok(number * factor)
 }
 
-fn expand_home(path: &Path) -> PathBuf {
-    PathBuf::from(expand_home_str(&path.to_string_lossy()))
-}
-
-fn expand_home_str(value: &str) -> String {
-    match (value.strip_prefix("~/"), std::env::var("HOME")) {
-        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
-        _ => value.to_string(),
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     const OWNER: &str = "abababababababababababababababababababababababababababababababab";
 
-    fn parse(extra: &str) -> Result<Config> {
-        let mut config: Config = toml::from_str(&format!(
-            "relay = \"wss://relay.example\"\nowner = \"{OWNER}\"\nsecrets = \"/s\"\n{extra}"
+    pub fn parse(extra: &str) -> Result<Config> {
+        let config: Config = toml::from_str(&format!(
+            "relay = \"wss://relay.example\"\nowner = \"{OWNER}\"\n{extra}"
         ))?;
-        config.expand();
         config.validate()?;
         Ok(config)
     }
@@ -328,8 +411,8 @@ mod tests {
     #[test]
     fn coding_agents_default_to_auto() {
         let config = parse(
-            "[[agent]]\nname = \"claude\"\nharness = \"claude\"\nworkspace = \"/w\"\n\
-             [[agent]]\nname = \"mage\"\nharness = \"mage\"\nworkspace = \"/m\"",
+            "[[agent]]\nname = \"claude\"\nharness = \"claude\"\n\
+             [[agent]]\nname = \"mage\"\nharness = \"mage\"",
         )
         .unwrap();
         let claude = config.agent("claude").unwrap();
@@ -340,27 +423,40 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_may_work_in_another_community() {
+    fn one_user_per_key_and_a_home_each() {
         let config = parse(
-            "[[agent]]\nname = \"opus\"\nharness = \"claude\"\nworkspace = \"/w\"\n\
-             [[agent]]\nname = \"opus-c2\"\nharness = \"claude\"\nworkspace = \"/w2\"\n\
-             relay = \"wss://other.example\"\nkey = \"opus.key\"",
+            "[status]\n\
+             [[agent]]\nname = \"opus\"\nharness = \"claude\"\n\
+             [[agent]]\nname = \"opus-c2\"\nharness = \"claude\"\nkey = \"opus.key\"\n\
+             relay = \"wss://other.example\"\n\
+             [[agent]]\nname = \"grok\"\nharness = \"custom\"\ncommand = \"~/.grok/bin/grok\"",
         )
         .unwrap();
+        let opus = config.agent("opus").unwrap();
+        let c2 = config.agent("opus-c2").unwrap();
+        assert_eq!(config.user_for(opus), "buzz-opus");
+        assert_eq!(config.user_for(c2), "buzz-opus");
         assert_eq!(
-            config.relay_for(config.agent("opus").unwrap()),
-            "wss://relay.example"
+            config.users(),
+            ["buzz-grok", "buzz-opus", "buzz-status"]
         );
         assert_eq!(
-            config.relay_for(config.agent("opus-c2").unwrap()),
-            "wss://other.example"
+            config.workspace_for(c2),
+            Path::new("/var/lib/buzz-agents/buzz-opus/workspaces/opus-c2")
+        );
+        assert_eq!(config.relay_for(opus), "wss://relay.example");
+        assert_eq!(config.relay_for(c2), "wss://other.example");
+        let grok = config.agent("grok").unwrap();
+        assert_eq!(
+            config.expand(grok, &grok.command()),
+            "/var/lib/buzz-agents/buzz-grok/.grok/bin/grok"
         );
     }
 
     #[test]
     fn asking_modes_are_flagged() {
         let config = parse(
-            "[[agent]]\nname = \"c\"\nharness = \"claude\"\nworkspace = \"/w\"\npermission_mode = \"default\"",
+            "[[agent]]\nname = \"c\"\nharness = \"claude\"\npermission_mode = \"default\"",
         )
         .unwrap();
         assert!(config.agents[0].permission_warning().is_some());
@@ -369,18 +465,23 @@ mod tests {
     #[test]
     fn rejects_bad_agents() {
         for agent in [
-            "name = \"a b\"\nharness = \"mage\"\nworkspace = \"/w\"",
-            "name = \"a\"\nharness = \"custom\"\nworkspace = \"/w\"",
-            "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\npermission_mode = \"auto\"",
-            "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nmemory_max = \"lots\"",
-            "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nenv = { BUZZ_PRIVATE_KEY = \"x\" }",
-            "name = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\nrelay = \"https://x.example\"",
+            "name = \"a b\"\nharness = \"mage\"",
+            "name = \"a\"\nharness = \"custom\"",
+            "name = \"a\"\nharness = \"mage\"\npermission_mode = \"auto\"",
+            "name = \"a\"\nharness = \"mage\"\nmemory_max = \"lots\"",
+            "name = \"a\"\nharness = \"mage\"\nenv = { BUZZ_PRIVATE_KEY = \"x\" }",
+            "name = \"a\"\nharness = \"mage\"\nrelay = \"https://x.example\"",
+            "name = \"a\"\nharness = \"mage\"\nkey = \"Opus.key\"",
+            "name = \"a\"\nharness = \"mage\"\nkey = \"../x.key\"",
+            "name = \"a\"\nharness = \"mage\"\neffort = \"high\"",
+            "name = \"a\"\nharness = \"claude\"\neffort = \"extreme\"",
+            "name = \"a\"\nharness = \"claude\"\nsecrets = { T = \"../token\" }",
         ] {
             assert!(parse(&format!("[[agent]]\n{agent}")).is_err(), "{agent}");
         }
         assert!(parse(
-            "[[agent]]\nname = \"a\"\nharness = \"mage\"\nworkspace = \"/w\"\n\
-             [[agent]]\nname = \"a\"\nharness = \"mage\"\nworkspace = \"/w\""
+            "[[agent]]\nname = \"a\"\nharness = \"mage\"\n\
+             [[agent]]\nname = \"a\"\nharness = \"mage\""
         )
         .is_err());
     }
@@ -393,16 +494,16 @@ mod tests {
     }
 
     #[test]
-    fn secrets_readable_by_others_are_refused() {
+    fn secrets_anyone_can_read_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("token");
+        let path = dir.path().join("opus.key");
         std::fs::write(&path, "abc\n").unwrap();
         let mut config = parse("").unwrap();
         config.secrets = dir.path().to_path_buf();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(config.read_secret("token").is_err());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(config.read_secret("token").unwrap(), "abc");
-        assert!(config.read_secret("../token").is_err());
+        assert!(config.read_secret("opus.key").is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(config.read_secret("opus.key").unwrap(), "abc");
+        assert!(config.read_secret("../opus.key").is_err());
     }
 }

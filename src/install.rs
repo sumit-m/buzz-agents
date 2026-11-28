@@ -1,0 +1,175 @@
+//! `sudo buzz-agents install`: the system side, the only step that needs
+//! root. Creates the admin group and one user per key with a home under
+//! `homes`, the folders binaries, config and keys go in, the units and the
+//! polkit rule. Safe to run again after adding agents or keys.
+//!
+//! Who owns what:
+//! - `/opt/buzz-agents`, `/etc/buzz-agents`: root, group `buzz-agents-admin`,
+//!   writable by that group (installs and config without sudo), read-only to
+//!   agents; `secrets/` within is the group's only.
+//! - each home: its user, group `buzz-agents-admin`, `2770`: the agent and
+//!   the admins, nobody else.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{bail, Context, Result};
+use nix::unistd::{chown, Gid, Group, Uid, User};
+
+use crate::config::{Config, Harness};
+use crate::units::{self, ADMIN_GROUP, POLKIT_RULE, STATUS_UNIT, TARGET, UNIT_DIR};
+
+pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Result<()> {
+    if !Uid::effective().is_root() {
+        bail!("install sets up users and units: run it with sudo");
+    }
+    let installed_config = units::default_config_path();
+    group(ADMIN_GROUP)?;
+    let admin = admin.or_else(|| std::env::var("SUDO_USER").ok());
+    if let Some(admin) = &admin {
+        run("usermod", &["-aG", ADMIN_GROUP, admin])?;
+        println!("{admin} is in {ADMIN_GROUP} (new logins pick it up)");
+    }
+    let admins = Group::from_name(ADMIN_GROUP)?
+        .context("admin group")?
+        .gid;
+
+    for dir in ["/opt/buzz-agents", "/opt/buzz-agents/bin", "/etc/buzz-agents"] {
+        directory(Path::new(dir), Uid::from_raw(0), admins, 0o2775)?;
+    }
+    directory(&config.secrets, Uid::from_raw(0), admins, 0o2770)?;
+    directory(&config.homes, Uid::from_raw(0), Gid::from_raw(0), 0o751)?;
+    if config_path != installed_config && !installed_config.exists() {
+        std::fs::copy(config_path, installed_config)?;
+        chown(installed_config, Some(Uid::from_raw(0)), Some(admins))?;
+        std::fs::set_permissions(installed_config, std::fs::Permissions::from_mode(0o664))?;
+        println!("copied {} to {}", config_path.display(), installed_config.display());
+    }
+
+    for user in config.users() {
+        let home = config.home_of(&user);
+        if User::from_name(&user)?.is_none() {
+            run(
+                "useradd",
+                &[
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "--home-dir",
+                    &home.to_string_lossy(),
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    &user,
+                ],
+            )?;
+            println!("created user {user}");
+        }
+        let uid = User::from_name(&user)?.context("just created")?.uid;
+        directory(&home, uid, admins, 0o2770)?;
+    }
+    // mage and imagine keep their binary beside the files they rewrite
+    // (config.ini, queue, logs): install.sh puts the binary there, the agent
+    // writes the rest.
+    for agent in &config.agents {
+        if matches!(agent.harness, Harness::Mage | Harness::Imagine) {
+            let user = config.user_for(agent);
+            let uid = User::from_name(&user)?.context("created above")?.uid;
+            let dir = config.home_of(&user).join(agent.harness.name());
+            directory(&dir, uid, admins, 0o2770)?;
+        }
+    }
+
+    let unit_dir = Path::new(UNIT_DIR);
+    write(&unit_dir.join("buzz-agent@.service"), &units::template(installed_config))?;
+    write(&unit_dir.join(TARGET), &units::target())?;
+    match units::status_unit(config, installed_config) {
+        Some(text) => write(&unit_dir.join(STATUS_UNIT), &text)?,
+        None => remove(&unit_dir.join(STATUS_UNIT))?,
+    }
+    let wanted: Vec<String> = config.agents.iter().map(|a| units::unit_name(&a.name)).collect();
+    for agent in &config.agents {
+        let dir = unit_dir.join(format!("{}.d", units::unit_name(&agent.name)));
+        std::fs::create_dir_all(&dir)?;
+        write(&dir.join("agent.conf"), &units::drop_in(config, agent))?;
+    }
+    let stale = stale_instances(unit_dir, &wanted)?;
+    for unit in &stale {
+        let _ = Command::new("systemctl").args(["disable", "--now", unit]).status();
+        std::fs::remove_dir_all(unit_dir.join(format!("{unit}.d")))?;
+        println!("removed {unit}");
+    }
+    write(
+        Path::new(POLKIT_RULE),
+        &units::polkit_rule(config.status_user().as_deref()),
+    )?;
+
+    run("systemctl", &["daemon-reload"])?;
+    let mut enable = vec!["enable", TARGET];
+    if config.status.is_some() {
+        enable.push(STATUS_UNIT);
+    }
+    enable.extend(wanted.iter().map(String::as_str));
+    run("systemctl", &enable)?;
+    println!(
+        "installed {} agent unit(s); start them with `systemctl start {TARGET}`",
+        wanted.len()
+    );
+    Ok(())
+}
+
+fn group(name: &str) -> Result<()> {
+    if Group::from_name(name)?.is_none() {
+        run("groupadd", &["--system", name])?;
+        println!("created group {name}");
+    }
+    Ok(())
+}
+
+fn directory(path: &Path, owner: Uid, group: Gid, mode: u32) -> Result<()> {
+    std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+    chown(path, Some(owner), Some(group)).with_context(|| format!("chown {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("chmod {}", path.display()))
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+    Ok(())
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Agent instances with a drop-in that the config no longer lists.
+fn stale_instances(unit_dir: &Path, wanted: &[String]) -> Result<Vec<String>> {
+    let mut stale = Vec::new();
+    for entry in std::fs::read_dir(unit_dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(unit) = name.strip_suffix(".d") {
+            if unit.starts_with("buzz-agent@")
+                && unit != "buzz-agent@.service"
+                && !wanted.iter().any(|w| w == unit)
+            {
+                stale.push(unit.to_string());
+            }
+        }
+    }
+    Ok(stale)
+}
+
+fn run(program: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .with_context(|| format!("running {program}"))?;
+    if !status.success() {
+        bail!("{program} {} failed: {status}", args.join(" "));
+    }
+    Ok(())
+}

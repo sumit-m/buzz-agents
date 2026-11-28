@@ -1,79 +1,75 @@
-# buzz-agents config: ~/.config/buzz-agents/agents.toml
-# Paths may start with ~/. Keys and tokens never go here: they are files in
-# `secrets` (mode 600), or systemd credentials.
+# buzz-agents config: /etc/buzz-agents/agents.toml
+# Keys and tokens never go here. Nostr keys are files in /etc/buzz-agents/secrets
+# (each names its agent's Unix user: opus.key → buzz-opus); harness sign-ins are
+# files in the agent's home. A leading ~/ in `command` or `env` values is the
+# agent's home.
 
 relay = "wss://buzz.example.org"
 # The person the agents work for: only their mentions start turns, and only
 # they can ask the status bot to restart agents.
-owner = "<owner pubkey hex>"
-buzz_acp = "~/.local/lib/buzz-agents/bin/buzz-acp"
-secrets = "~/.config/buzz-agents/secrets"
-# Default: $XDG_RUNTIME_DIR/buzz-agents/control.sock, else /run/buzz-agents/control.sock.
-# control_socket = "/run/buzz-agents/control.sock"
+owner = "0000000000000000000000000000000000000000000000000000000000000000"
+# Defaults:
+# buzz_acp = "/opt/buzz-agents/bin/buzz-acp"
+# secrets = "/etc/buzz-agents/secrets"
+# homes = "/var/lib/buzz-agents"
 
-# Passed to every agent, on top of PATH, HOME, USER, LANG, TZ, TMPDIR,
-# XDG_RUNTIME_DIR, SSL_CERT_FILE and NODE_EXTRA_CA_CERTS from the supervisor.
+# Passed to every agent, on top of HOME, USER, LANG and TZ from its unit.
 [env]
-PATH = "/home/buzz/.local/lib/buzz-agents/bin:/usr/local/bin:/usr/bin:/bin"
-# SSL_CERT_FILE = "~/.config/buzz-agents/ca-bundle.pem"   # a private relay CA
+PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz-agents/node/bin:/usr/local/bin:/usr/bin:/bin"
+# A private relay authority: agents, Node and git each need it named.
+# SSL_CERT_FILE = "/etc/buzz-agents/ca-bundle.pem"
+# NODE_EXTRA_CA_CERTS = "/etc/buzz-agents/private-root.crt"
+# GIT_SSL_CAINFO = "/etc/buzz-agents/ca-bundle.pem"
 
 # Optional: an identity that answers the owner's mentions with the agents'
-# status (`@agents`, `@agents restart claude`, `@agents help`). Make its key
+# status (`@agents`, `@agents restart opus`, `@agents help`). Make its key
 # with `buzz-agents keygen status.key`, add it to the relay and the channels.
 [status]
 key = "status.key"
 name = "agents"
 
 [[agent]]
-name = "claude"                     # key: secrets/claude.key unless `key` is set
+name = "opus"                       # key: opus.key unless `key` is set
 harness = "claude"                  # claude | codex | mage | imagine | custom
-command = "~/.local/lib/buzz-agents/node/node_modules/.bin/claude-agent-acp"
-workspace = "~/.local/state/buzz-agents/claude"
-model = "opus"                      # or sonnet; effort: <workspace>/.claude/settings.json
+model = "opus"                      # or sonnet
+effort = "high"                     # low | medium | high | max
 # auto | bypassPermissions; any mode that still asks leaves the agent silent.
 permission_mode = "auto"
 memory_max = "3G"                   # the agent and everything it runs
-secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # `claude setup-token`
+secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from `claude setup-token`
 
 # [[agent]]
 # name = "codex"
 # harness = "codex"                 # command defaults to codex-acp on PATH
-# workspace = "~/.local/state/buzz-agents/codex"
 # memory_max = "3G"
 
 # [[agent]]
 # name = "grok"
 # harness = "custom"                # Grok Build CLI, spoken to over ACP
-# command = "~/.grok/bin/grok"      # x.ai/cli/install.sh, then `grok login --device-auth`
-# workspace = "~/.local/state/buzz-agents/grok"
+# command = "~/.grok/bin/grok"      # in the grok user's home (README: Grok)
 # model = "grok-4.7"
 # memory_max = "3G"
 # env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
 
-# The same identity in another community: its own buzz-acp on that relay.
+# The same identity in another community: its own unit on that relay, the
+# same user and key.
 # [[agent]]
-# name = "claude-other"               # unique in this file
-# display_name = "claude"             # the name people see there
-# key = "claude.key"                  # same identity
-# relay = "wss://other.example.org"   # default: the top-level relay
+# name = "opus-other"               # unique in this file
+# display_name = "opus"             # the name people see there
+# key = "opus.key"                  # same identity
+# relay = "wss://other.example.org" # default: the top-level relay
 # harness = "claude"
-# workspace = "~/.local/state/buzz-agents/claude-other"
 # secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
 name = "mage"
 harness = "mage"
-command = "~/.local/lib/buzz-agents/bin/mage-agent"
-workspace = "~/.local/state/buzz-agents/mage"
 memory_max = "512M"
-watch = ["~/.local/lib/buzz-agents/bin/mage"]   # `restart --changed` follows it too
-env = { MAGE_CLI = "~/.local/lib/buzz-agents/bin/mage", MAGE_HOME = "~/.config/buzz-agents/mage", BUZZ_CLI = "~/.local/lib/buzz-agents/bin/buzz" }
+# mage keeps config.ini, its ini files and queue beside its binary.
+env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
 
 [[agent]]
 name = "imagine"
 harness = "imagine"
-command = "~/.local/lib/buzz-agents/bin/imagine-agent"
-workspace = "~/.local/state/buzz-agents/imagine"
 memory_max = "512M"
-watch = ["~/.config/buzz-agents/imagine/imagine"]
-env = { IMAGINE_CLI = "~/.config/buzz-agents/imagine/imagine", BUZZ_CLI = "~/.local/lib/buzz-agents/bin/buzz" }
+env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }

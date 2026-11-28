@@ -9,17 +9,14 @@ description = "Runs one buzz-acp per configured agent on a Linux server"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-futures-util = "0.3"
-libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "user"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 toml = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = "1"
 
 # Relay client for the chat status bot, from the Buzz workspace (sumit-m/buzz).
 buzz-sdk = { path = "../buzz-relay-build/crates/buzz-sdk" }

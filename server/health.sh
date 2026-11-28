@@ -21,9 +21,9 @@ set -a
 # shellcheck disable=SC1090
 . "$env_file"
 set +a
-agents_bin="${BUZZ_AGENTS_BIN:-$HOME/.local/lib/buzz-agents/bin}"
+agents_bin="${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin}"
 url="${HEALTH_URL:-https://${BUZZ_DOMAIN:-localhost}${CADDY_HTTPS_PORT:+:$CADDY_HTTPS_PORT}}"
-key_file="${HEALTH_KEY:-$HOME/.config/buzz-agents/secrets/status.key}"
+key_file="${HEALTH_KEY:-/etc/buzz-agents/secrets/status.key}"
 backups="${BACKUP_DIR:-$HOME/.local/share/buzz-backups}"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/buzz-server"
 warn_at="${DISK_WARN:-75}" alert_at="${DISK_ALERT:-90}"
@@ -55,7 +55,7 @@ if [[ "${1:-}" == "--report" ]]; then
   for v in minio-data git-data postgres-data; do
     report+="- ${v%-data}: $(human "$(size_of_volume "$v")")"$'\n'
   done
-  report+="- agent workspaces: $(du -sh "$HOME/.local/state/buzz-agents" 2>/dev/null | cut -f1)"$'\n'
+  report+="- agent homes: $(du -sh /var/lib/buzz-agents 2>/dev/null | cut -f1)"$'\n'
   report+="- backups: $(du -sh "$backups" 2>/dev/null | cut -f1)"$'\n'
   report+="- docker images: $(docker system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images"{print $2}')"$'\n'
   while read -r use target; do

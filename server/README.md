@@ -22,7 +22,7 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
    cd systemd/user
    install -m 644 buzz-*.service buzz-*.timer ~/.config/systemd/user/
    systemctl --user daemon-reload
-   systemctl --user enable --now buzz-agents buzz-backup.timer buzz-cleanup.timer \
+   systemctl --user enable --now buzz-backup.timer buzz-cleanup.timer \
      buzz-health.timer buzz-health-report.timer
    ```
 6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
@@ -34,9 +34,9 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 | `up.sh <compose args>` | `docker compose` with the relay stack, the web client's Caddy and [compose.server.yml](compose.server.yml) (fork image, media GC on, container logs capped at 5 × 10 MB) |
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh` | Builds the image, switches `BUZZ_IMAGE` and the stack to it, then prunes dangling images and week-old build cache (never volumes) |
-| `backup.sh` | Postgres dump, MinIO, git data, Caddy's certificates, and the server and agent config (keys, sign-ins) into `BACKUP_DIR/<time>/`, checksummed. Keeps 7 daily and 4 weekly sets. Daily at 03:30 |
+| `backup.sh` | Postgres dump, MinIO, git data, Caddy's certificates, the server config, and the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone) into `BACKUP_DIR/<time>/`, checksummed. Keeps 7 daily and 4 weekly sets. Daily at 03:30 |
 | `restore.sh <set> --yes [--config]` | Replaces the stack's data with a backup set and starts it again |
-| `cleanup.sh [--dry-run]` | Weekly: build output in idle agent workspaces, agent session logs over 30 days; with `SHARED_CACHES=1` also the pnpm store, old cargo downloads and Codex sessions |
+| `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh [--report]` | Every 15 minutes: relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). Posts to `HEALTH_CHANNEL` as the status bot when the findings change. `--report`: weekly sizes, Mondays |
 
 Backups hold keys and tokens: `BACKUP_DIR` is made mode 700, and wherever it
