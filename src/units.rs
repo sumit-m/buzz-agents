@@ -158,7 +158,8 @@ WantedBy=sockets.target
 }
 
 /// The API holds no key: it checks the owner's signatures, keeps their
-/// attestations in `auth` and restarts agents through polkit.
+/// attestations in `auth`, restarts agents through polkit and reads their
+/// journals (`systemd-journal`).
 pub fn api_unit(config: &Config, config_path: &Path) -> String {
     format!(
         "# Written by `buzz-agents install`: the web app's requests.
@@ -170,6 +171,7 @@ Requires={API_SOCKET}
 Type=exec
 User={API_USER}
 Group={API_USER}
+SupplementaryGroups=systemd-journal
 ExecStart={BIN} --config {config} api
 ReadWritePaths={auth}
 Restart=on-failure
@@ -416,14 +418,22 @@ pub async fn restart(config: &Config, selection: &Selection) -> Result<Vec<Strin
 }
 
 pub async fn stop(name: &str) -> Result<()> {
+    systemctl("stop", name).await
+}
+
+pub async fn start(name: &str) -> Result<()> {
+    systemctl("start", name).await
+}
+
+async fn systemctl(verb: &str, name: &str) -> Result<()> {
     let output = Command::new("systemctl")
-        .args(["stop", &unit_name(name)])
+        .args([verb, &unit_name(name)])
         .output()
         .await
-        .context("running systemctl stop")?;
+        .with_context(|| format!("running systemctl {verb}"))?;
     if !output.status.success() {
         bail!(
-            "systemctl stop: {}",
+            "systemctl {verb}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }

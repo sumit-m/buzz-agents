@@ -11,6 +11,13 @@
 //!        refused unless unchanged (names live in agents.toml)
 //!   POST /server-agents/agents/<pubkey>/remove    stops the community's agent
 //!        and keeps it off (`<agent>.removed`) until it is added again
+//!   GET  /server-agents/agents/<pubkey>/runtime   its unit's state and how it
+//!        is set up
+//!   POST /server-agents/agents/<pubkey>/restart   restarts it
+//!   POST /server-agents/agents/<pubkey>/stop      stops it until started
+//!        (or the server restarts)
+//!   POST /server-agents/agents/<pubkey>/start     starts it
+//!   GET  /server-agents/agents/<pubkey>/log?lines=N  the tail of its journal
 
 use std::convert::Infallible;
 use std::os::fd::FromRawFd;
@@ -212,6 +219,18 @@ async fn respond(
             let agents = with_pubkey(&config, &here, pubkey)?;
             take_out(&config, agents[0]).await
         }
+        (&Method::GET, [pubkey, "runtime"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            runtime(&config, agents[0]).await
+        }
+        (&Method::POST, [pubkey, verb @ ("restart" | "start" | "stop")]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            control(&config, agents[0], verb).await
+        }
+        (&Method::GET, [pubkey, "log"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            log(agents[0], &target).await
+        }
         _ => Err(Refusal::new(StatusCode::NOT_FOUND, "no such route")),
     }
 }
@@ -366,6 +385,156 @@ async fn take_out(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>
     Ok(done())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Runtime {
+    status: units::AgentStatus,
+    /// Deleted in the web app and kept off until added again.
+    removed: bool,
+    harness: &'static str,
+    command: String,
+    acp: String,
+    model: Option<String>,
+    effort: Option<String>,
+    permission_mode: Option<String>,
+    respond_to: String,
+    allowlist: usize,
+    parallel: u32,
+    memory_max: Option<String>,
+}
+
+/// `env` as the agent's `run` sets it: the agent's own over the config's.
+fn env_of<'a>(config: &'a Config, agent: &'a Agent, name: &str) -> Option<&'a str> {
+    agent
+        .env
+        .get(name)
+        .or_else(|| config.env.get(name))
+        .map(String::as_str)
+}
+
+async fn runtime(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>, Refusal> {
+    let status = units::status(config)
+        .await?
+        .into_iter()
+        .find(|status| status.name == agent.name)
+        .ok_or_else(|| anyhow::anyhow!("{}: no unit status", agent.name))?;
+    let allowlist = env_of(config, agent, "BUZZ_ACP_RESPOND_TO_ALLOWLIST").map_or(0, |list| {
+        list.split(',').filter(|k| !k.trim().is_empty()).count()
+    });
+    Ok(reply(
+        StatusCode::OK,
+        &Runtime {
+            status,
+            removed: config.removed_marker(agent).exists(),
+            harness: agent.harness.name(),
+            command: agent.command(),
+            acp: config.buzz_acp.display().to_string(),
+            model: agent.model.clone(),
+            effort: agent.effort.clone(),
+            permission_mode: agent.permission_mode().map(str::to_string),
+            respond_to: env_of(config, agent, "BUZZ_ACP_RESPOND_TO")
+                .unwrap_or("owner-only")
+                .to_string(),
+            allowlist,
+            parallel: env_of(config, agent, "BUZZ_ACP_AGENTS")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(1),
+            memory_max: agent.memory_max.clone(),
+        },
+    ))
+}
+
+/// The profile's Start, Stop and Restart agent.
+async fn control(
+    config: &Config,
+    agent: &Agent,
+    verb: &str,
+) -> Result<Response<Full<Bytes>>, Refusal> {
+    if verb != "stop" && config.removed_marker(agent).exists() {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "This agent was deleted in the web app; add it again first",
+        ));
+    }
+    match verb {
+        "stop" => units::stop(&agent.name).await?,
+        "start" => units::start(&agent.name).await?,
+        _ => {
+            units::restart(config, &Selection::Names(vec![agent.name.clone()])).await?;
+        }
+    }
+    info!("{}: {verb} from the web app", agent.name);
+    Ok(done())
+}
+
+const LOG_LINES: usize = 200;
+const MAX_LOG_LINES: usize = 1000;
+
+#[derive(Serialize)]
+struct LogLine {
+    /// Unix milliseconds.
+    at: u64,
+    /// syslog priority: 3 error, 4 warning, 6 info.
+    priority: u8,
+    text: String,
+}
+
+fn lines_asked(target: &str) -> usize {
+    target
+        .split_once('?')
+        .into_iter()
+        .flat_map(|(_, query)| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("lines="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(LOG_LINES)
+        .clamp(1, MAX_LOG_LINES)
+}
+
+/// One `journalctl -o json` entry; MESSAGE is an array of bytes when it isn't
+/// UTF-8.
+fn log_line(entry: &str) -> Option<LogLine> {
+    let value: serde_json::Value = serde_json::from_str(entry).ok()?;
+    let text = match value.get("MESSAGE")? {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(bytes) => String::from_utf8_lossy(
+            &bytes
+                .iter()
+                .filter_map(|b| b.as_u64().map(|b| b as u8))
+                .collect::<Vec<u8>>(),
+        )
+        .into_owned(),
+        _ => return None,
+    };
+    let field = |name: &str| value.get(name)?.as_str()?.parse::<u64>().ok();
+    Some(LogLine {
+        at: field("__REALTIME_TIMESTAMP")? / 1000,
+        priority: field("PRIORITY").unwrap_or(6) as u8,
+        text,
+    })
+}
+
+async fn log(agent: &Agent, target: &str) -> Result<Response<Full<Bytes>>, Refusal> {
+    let output = tokio::process::Command::new("journalctl")
+        .args(["--no-pager", "--quiet", "--output=json", "--unit"])
+        .arg(units::unit_name(&agent.name))
+        .arg(format!("--lines={}", lines_asked(target)))
+        .output()
+        .await
+        .context("running journalctl")?;
+    if !output.status.success() {
+        return Err(anyhow::anyhow!(
+            "journalctl: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    let lines: Vec<LogLine> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(log_line)
+        .collect();
+    Ok(reply(StatusCode::OK, &json!({ "lines": lines })))
+}
+
 fn write_public(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("new");
     std::fs::write(&tmp, format!("{text}\n"))
@@ -395,6 +564,20 @@ fn profile(agent: &Agent, body: &[u8]) -> Result<Response<Full<Bytes>>, Refusal>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_journal_entry_reads_as_a_log_line() {
+        let line = log_line(
+            r#"{"MESSAGE":"INFO buzz_acp: presence set to online","PRIORITY":"6","__REALTIME_TIMESTAMP":"1764320691491732"}"#,
+        )
+        .unwrap();
+        assert_eq!(line.at, 1764320691491);
+        assert_eq!(line.priority, 6);
+        assert_eq!(line.text, "INFO buzz_acp: presence set to online");
+        let bytes = log_line(r#"{"MESSAGE":[104,105,255],"__REALTIME_TIMESTAMP":"1000"}"#).unwrap();
+        assert_eq!(bytes.text, "hi\u{fffd}");
+        assert_eq!(lines_asked("/x/log?lines=5000"), MAX_LOG_LINES);
+    }
 
     #[test]
     fn every_community_on_the_server_is_an_origin() {

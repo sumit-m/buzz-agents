@@ -28,9 +28,10 @@ host. An agent that should reach more runs outside Buzz.
 - **The web app** (buzz-web's Server agents plugin) lists the agents in
   Agents as their owner's, through `buzz-agents api`: a unit as its own
   user, `buzz-agents-api`, with no key. It answers only requests the owner
-  signed (NIP-98), keeps the owner's attestation of each key (NIP-OA) and
-  restarts agents through polkit. An attested agent carries it as
-  `BUZZ_AUTH_TAG` and in its profile.
+  signed (NIP-98), keeps the owner's attestation of each key (NIP-OA),
+  restarts agents through polkit and reads their journals (group
+  `systemd-journal`) for the agent's Runtime tab. An attested agent carries
+  it as `BUZZ_AUTH_TAG` and in its profile.
 - **Activity:** each agent streams its session (tool calls, thinking,
   replies) to the owner over the relay, encrypted to them
   (`BUZZ_ACP_RELAY_OBSERVER`, on by default; `env` can set it to `false`).
@@ -170,4 +171,8 @@ unarchives it; add it back to its channels by hand.
 
 The API, for reference (`/server-agents/agents`, Host = the community):
 `GET` lists, `POST <pubkey>/activate {auth}`, `<pubkey>/profile
-{name,picture}`, `<pubkey>/remove`.
+{name,picture}`, `<pubkey>/remove`, `<pubkey>/start`, `<pubkey>/stop`,
+`<pubkey>/restart`; `GET
+<pubkey>/runtime` (unit state and setup), `<pubkey>/log?lines=N` (journal
+tail, at most 1000). Cancelling a turn isn't here: the web app sends
+buzz-acp an owner-signed `cancel_turn` observer frame over the relay.
