@@ -26,6 +26,11 @@ pub struct Config {
     /// owner adds the agent to Agents in the web app).
     #[serde(default = "default_auth")]
     pub auth: PathBuf,
+    /// Each agent's instructions, `<agent>.md`, as the owner sets them in
+    /// the web app (written by the API). buzz-acp gives them to the agent
+    /// as its instructions every session.
+    #[serde(default = "default_instructions")]
+    pub instructions: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub status: Option<StatusBot>,
@@ -128,6 +133,10 @@ fn default_homes() -> PathBuf {
 
 fn default_auth() -> PathBuf {
     "/etc/buzz-agents/auth".into()
+}
+
+fn default_instructions() -> PathBuf {
+    "/etc/buzz-agents/instructions".into()
 }
 
 fn default_status_key() -> String {
@@ -318,6 +327,11 @@ impl Config {
     /// Kept while the owner has removed the agent in the web app.
     pub fn removed_marker(&self, agent: &Agent) -> PathBuf {
         self.auth.join(format!("{}.removed", agent.name))
+    }
+
+    /// Where the agent's instructions from the web app are kept.
+    pub fn instructions_of(&self, agent: &Agent) -> PathBuf {
+        self.instructions.join(format!("{}.md", agent.name))
     }
 
     /// A harness login kept in the agent's home.

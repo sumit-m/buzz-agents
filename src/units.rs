@@ -158,8 +158,8 @@ WantedBy=sockets.target
 }
 
 /// The API holds no key: it checks the owner's signatures, keeps their
-/// attestations in `auth`, restarts agents through polkit and reads their
-/// journals (`systemd-journal`).
+/// attestations in `auth` and their instructions in `instructions`, restarts
+/// agents through polkit and reads their journals (`systemd-journal`).
 pub fn api_unit(config: &Config, config_path: &Path) -> String {
     format!(
         "# Written by `buzz-agents install`: the web app's requests.
@@ -173,13 +173,14 @@ User={API_USER}
 Group={API_USER}
 SupplementaryGroups=systemd-journal
 ExecStart={BIN} --config {config} api
-ReadWritePaths={auth}
+ReadWritePaths={auth} {instructions}
 Restart=on-failure
 RestartSec=5
 UMask=0022
 {HARDENING}",
         config = config_path.display(),
         auth = config.auth.display(),
+        instructions = config.instructions.display(),
     )
 }
 
@@ -423,6 +424,11 @@ pub async fn stop(name: &str) -> Result<()> {
 
 pub async fn start(name: &str) -> Result<()> {
     systemctl("start", name).await
+}
+
+/// Restarts it only if it runs: a stopped agent stays stopped.
+pub async fn try_restart(name: &str) -> Result<()> {
+    systemctl("try-restart", name).await
 }
 
 async fn systemctl(verb: &str, name: &str) -> Result<()> {

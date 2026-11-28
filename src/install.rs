@@ -65,6 +65,7 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     let api = User::from_name(API_USER)?.context("created above")?.uid;
     // Public: each key's public key, and the owner's attestation the API keeps.
     directory(&config.auth, api, admins, 0o2775)?;
+    directory(&config.instructions, api, admins, 0o2775)?;
     for agent in &config.agents {
         let keys = nostr::Keys::parse(&config.read_secret(&agent.key_name())?)
             .with_context(|| format!("key {}", agent.key_name()))?;

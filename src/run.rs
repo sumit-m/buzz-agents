@@ -109,6 +109,14 @@ fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Resul
     if let Some(model) = &agent.model {
         command.env("BUZZ_ACP_MODEL", model);
     }
+    // The owner's instructions from the web app are the agent's.
+    if let Ok(text) = std::fs::read_to_string(config.instructions_of(agent)) {
+        if !text.trim().is_empty() {
+            command
+                .env_remove("BUZZ_ACP_SYSTEM_PROMPT_FILE")
+                .env("BUZZ_ACP_SYSTEM_PROMPT", text);
+        }
+    }
     for (var, file) in &agent.secrets {
         command.env(var, config.read_home_secret(agent, file)?);
     }

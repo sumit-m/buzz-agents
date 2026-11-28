@@ -47,6 +47,7 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
 | `/etc/buzz-agents/updated` | admins | when `install.sh` last replaced what each agent runs |
 | `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.removed` for an agent deleted in the web app |
+| `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env` |
 | `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state, skills and sign-ins; mage's and imagine's binary with their files in `mage/`, `imagine/`; grok in `.grok/` |
 
@@ -172,7 +173,8 @@ unarchives it; add it back to its channels by hand.
 The API, for reference (`/server-agents/agents`, Host = the community):
 `GET` lists, `POST <pubkey>/activate {auth}`, `<pubkey>/profile
 {name,picture}`, `<pubkey>/remove`, `<pubkey>/start`, `<pubkey>/stop`,
-`<pubkey>/restart`; `GET
+`<pubkey>/restart`, `<pubkey>/instructions {instructions}` (keeps them and
+restarts the agent if it runs); `GET <pubkey>/instructions`, `GET
 <pubkey>/runtime` (unit state and setup), `<pubkey>/log?lines=N` (journal
 tail, at most 1000). Cancelling a turn isn't here: the web app sends
 buzz-acp an owner-signed `cancel_turn` observer frame over the relay.

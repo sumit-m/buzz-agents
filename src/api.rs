@@ -17,6 +17,9 @@
 //!   POST /server-agents/agents/<pubkey>/stop      stops it until started
 //!        (or the server restarts)
 //!   POST /server-agents/agents/<pubkey>/start     starts it
+//!   GET  /server-agents/agents/<pubkey>/instructions  `{"instructions"}`
+//!   POST /server-agents/agents/<pubkey>/instructions  `{"instructions"}`:
+//!        keeps them and restarts it if it runs, so its sessions carry them
 //!   GET  /server-agents/agents/<pubkey>/log?lines=N  the tail of its journal
 
 use std::convert::Infallible;
@@ -226,6 +229,14 @@ async fn respond(
         (&Method::POST, [pubkey, verb @ ("restart" | "start" | "stop")]) => {
             let agents = with_pubkey(&config, &here, pubkey)?;
             control(&config, agents[0], verb).await
+        }
+        (&Method::GET, [pubkey, "instructions"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            instructions(&config, agents[0])
+        }
+        (&Method::POST, [pubkey, "instructions"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            set_instructions(&config, agents[0], &body).await
         }
         (&Method::GET, [pubkey, "log"]) => {
             let agents = with_pubkey(&config, &here, pubkey)?;
@@ -464,6 +475,43 @@ async fn control(
         }
     }
     info!("{}: {verb} from the web app", agent.name);
+    Ok(done())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Instructions {
+    instructions: String,
+}
+
+/// The owner's instructions from the web app; before any, what `env` gives
+/// buzz-acp (`BUZZ_ACP_SYSTEM_PROMPT`), which they replace.
+fn instructions(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>, Refusal> {
+    let text = match std::fs::read_to_string(config.instructions_of(agent)) {
+        Ok(text) => text.trim_end().to_string(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            env_of(config, agent, "BUZZ_ACP_SYSTEM_PROMPT")
+                .unwrap_or_default()
+                .to_string()
+        }
+        Err(e) => {
+            return Err(anyhow::Error::from(e)
+                .context("reading instructions")
+                .into())
+        }
+    };
+    Ok(reply(StatusCode::OK, &Instructions { instructions: text }))
+}
+
+async fn set_instructions(
+    config: &Config,
+    agent: &Agent,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, Refusal> {
+    let Instructions { instructions } = serde_json::from_slice(body)
+        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+    write_public(&config.instructions_of(agent), instructions.trim_end())?;
+    info!("{}: instructions set from the web app", agent.name);
+    units::try_restart(&agent.name).await?;
     Ok(done())
 }
 
