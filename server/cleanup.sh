@@ -4,6 +4,9 @@
 # them through the buzz-agents-admin group):
 #   - build output (`target/`, `.next/`, `dist/` under a Cargo or package
 #     project) in workspaces untouched for IDLE_DAYS;
+#   - repository checkouts in `REPOS/` untouched for IDLE_DAYS, unless they
+#     hold uncommitted, stashed or unpushed work (listed as kept); an agent
+#     clones again when it next needs one;
 #   - Claude Code and Codex session logs older than LOG_DAYS;
 #   - cargo downloads unused for 30 days.
 #
@@ -27,8 +30,29 @@ idle_project() {
     -o -type f -mtime "-$IDLE_DAYS" -print -quit 2>/dev/null)" ]]
 }
 
-for home in "$HOMES"/*/; do
-  home="${home%/}"
+# Prints why a checkout can't go: work that exists nowhere else. The agent's
+# files belong to its own user, so git is told to trust them.
+unsaved() {
+  local git=(git --no-optional-locks -C "$1" -c safe.directory='*')
+  "${git[@]}" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git checkout"; return 0; }
+  [[ -z "$("${git[@]}" status --porcelain 2>&1)" ]] || { echo "uncommitted changes"; return 0; }
+  [[ -z "$("${git[@]}" stash list 2>&1)" ]] || { echo "stashed changes"; return 0; }
+  [[ -z "$("${git[@]}" rev-list --branches --not --remotes -1 2>&1)" ]] || { echo "unpushed commits"; return 0; }
+  return 1
+}
+
+# HOMES itself can't be listed (0751): the agent users' passwd entries name
+# the homes in it.
+homes() {
+  if [[ -r "$HOMES" ]]; then
+    for home in "$HOMES"/*/; do echo "${home%/}"; done
+  else
+    getent passwd | cut -d: -f6 | grep -F "$HOMES/"
+  fi
+}
+
+for home in $(homes); do
+  [[ -d "$home" ]] || continue
   workspaces="$home/workspaces"
   if [[ -d "$workspaces" ]]; then
     while IFS= read -r -d '' manifest; do
@@ -40,6 +64,18 @@ for home in "$HOMES"/*/; do
     done < <(find "$workspaces" \( -name node_modules -o -name target -o -name .git \) -prune \
       -o \( -name Cargo.toml -o -name package.json \) -type f -print0)
   fi
+  for repos in "$workspaces"/*/REPOS "$home/.buzz/REPOS"; do
+    [[ -d "$repos" ]] || continue
+    for checkout in "$repos"/*/; do
+      checkout="${checkout%/}"
+      idle_project "$checkout" || continue
+      if reason="$(unsaved "$checkout")"; then
+        echo "keep $checkout: $reason"
+      else
+        remove "$checkout"
+      fi
+    done
+  done
   # Claude Code keeps one folder per working directory under ~/.claude/projects.
   for logs in "$home/.claude/projects" "$home/.codex/sessions"; do
     [[ -d "$logs" ]] || continue
