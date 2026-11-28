@@ -20,6 +20,10 @@
 //!   GET  /server-agents/agents/<pubkey>/instructions  `{"instructions"}`
 //!   POST /server-agents/agents/<pubkey>/instructions  `{"instructions"}`:
 //!        keeps them and restarts it if it runs, so its sessions carry them
+//!   GET  /server-agents/agents/<pubkey>/settings  what the owner set
+//!        (`settings::Settings`; absent fields keep agents.toml's)
+//!   POST /server-agents/agents/<pubkey>/settings  the same: kept for every
+//!        agent with the key, restarting those that run
 //!   GET  /server-agents/agents/<pubkey>/log?lines=N  the tail of its journal
 
 use std::convert::Infallible;
@@ -45,7 +49,9 @@ use serde_json::json;
 use tokio::net::UnixListener;
 use tracing::{info, warn};
 
+use crate::capabilities;
 use crate::config::{Agent, Config};
+use crate::settings::{self, Settings};
 use crate::units::{self, Selection};
 
 const PREFIX: &str = "/server-agents/agents";
@@ -238,6 +244,14 @@ async fn respond(
             let agents = with_pubkey(&config, &here, pubkey)?;
             set_instructions(&config, agents[0], &body).await
         }
+        (&Method::GET, [pubkey, "settings"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            Ok(reply(StatusCode::OK, &Settings::of(&config, agents[0])?))
+        }
+        (&Method::POST, [pubkey, "settings"]) => {
+            let agents = with_pubkey(&config, &here, pubkey)?;
+            set_settings(&config, &agents, &body).await
+        }
         (&Method::GET, [pubkey, "log"]) => {
             let agents = with_pubkey(&config, &here, pubkey)?;
             log(agents[0], &target).await
@@ -406,12 +420,14 @@ struct Runtime {
     command: String,
     acp: String,
     model: Option<String>,
-    effort: Option<String>,
     permission_mode: Option<String>,
-    respond_to: String,
-    allowlist: usize,
-    parallel: u32,
     memory_max: Option<String>,
+    /// The owner's settings over agents.toml.
+    #[serde(flatten)]
+    settings: settings::Effective,
+    /// The levels the harness offers for its model, as it last reported
+    /// them; empty when it offers none or hasn't reported yet.
+    effort_levels: Vec<serde_json::Value>,
 }
 
 /// `env` as the agent's `run` sets it: the agent's own over the config's.
@@ -429,9 +445,7 @@ async fn runtime(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>
         .into_iter()
         .find(|status| status.name == agent.name)
         .ok_or_else(|| anyhow::anyhow!("{}: no unit status", agent.name))?;
-    let allowlist = env_of(config, agent, "BUZZ_ACP_RESPOND_TO_ALLOWLIST").map_or(0, |list| {
-        list.split(',').filter(|k| !k.trim().is_empty()).count()
-    });
+    let saved = Settings::of(config, agent)?;
     Ok(reply(
         StatusCode::OK,
         &Runtime {
@@ -441,18 +455,56 @@ async fn runtime(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>
             command: agent.command(),
             acp: config.buzz_acp.display().to_string(),
             model: agent.model.clone(),
-            effort: agent.effort.clone(),
             permission_mode: agent.permission_mode().map(str::to_string),
-            respond_to: env_of(config, agent, "BUZZ_ACP_RESPOND_TO")
-                .unwrap_or("owner-only")
-                .to_string(),
-            allowlist,
-            parallel: env_of(config, agent, "BUZZ_ACP_AGENTS")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(1),
             memory_max: agent.memory_max.clone(),
+            settings: settings::effective(config, agent, &saved),
+            effort_levels: reported(agent)
+                .await
+                .map(|found| found.effort_levels)
+                .unwrap_or_default(),
         },
     ))
+}
+
+/// The harness's last capabilities report in the agent's journal.
+async fn reported(agent: &Agent) -> Option<capabilities::Capabilities> {
+    let output = tokio::process::Command::new("journalctl")
+        .args([
+            "--no-pager",
+            "--quiet",
+            "--output=cat",
+            "--lines=1",
+            "--unit",
+        ])
+        .arg(units::unit_name(&agent.name))
+        .arg(format!("--grep=^{}", capabilities::PREFIX))
+        .output()
+        .await
+        .ok()?;
+    capabilities::latest(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Keeps the owner's settings for every agent with the key, then restarts
+/// the running ones so buzz-acp starts with them.
+async fn set_settings(
+    config: &Config,
+    agents: &[&Agent],
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, Refusal> {
+    let wanted: Settings = serde_json::from_slice(body)
+        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+    wanted
+        .validate()
+        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let text = serde_json::to_string_pretty(&wanted).context("writing settings")?;
+    for agent in agents {
+        write_public(&config.settings_of(agent), &text)?;
+        info!("{}: settings set from the web app", agent.name);
+    }
+    for agent in agents {
+        units::try_restart(&agent.name).await?;
+    }
+    Ok(done())
 }
 
 /// The profile's Start, Stop and Restart agent.

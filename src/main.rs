@@ -1,8 +1,10 @@
 mod api;
+mod capabilities;
 mod config;
 mod install;
 mod profiles;
 mod run;
+mod settings;
 mod units;
 
 use std::path::PathBuf;

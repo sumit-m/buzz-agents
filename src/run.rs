@@ -10,8 +10,10 @@ use tokio::process::Command;
 use tokio::signal::unix::{signal, SignalKind};
 use tracing::{info, warn};
 
+use crate::capabilities;
 use crate::config::{Agent, Config};
 use crate::profiles;
+use crate::settings::{self, Settings};
 
 /// Variables buzz-acp inherits from the unit; everything else is set
 /// explicitly.
@@ -39,16 +41,32 @@ pub async fn run(config: &Config, name: &str) -> Result<i32> {
     let workspace = config.workspace_for(agent);
     std::fs::create_dir_all(&workspace)
         .with_context(|| format!("creating workspace {}", workspace.display()))?;
-    if let Some(effort) = &agent.effort {
-        set_effort(&workspace, effort)?;
+    let saved = Settings::of(config, agent).unwrap_or_else(|e| {
+        warn!("{e:#}; using agents.toml's settings");
+        Settings::default()
+    });
+    match settings::effective(config, agent, &saved).effort {
+        Some(effort) => set_effort(&workspace, &effort)?,
+        None if saved.effort.is_some() => clear_effort(&workspace)?,
+        None => {}
     }
     let key = config.read_secret(&agent.key_name())?;
     profiles::spawn(config, agent, &key);
 
-    let mut child = command(config, agent, &workspace, &key)?
-        .spawn()
-        .context("starting buzz-acp")?;
+    let mut child = command(config, agent, &workspace, &key, &saved)?;
+    child.args(&agent.args);
+    let mut child = child.spawn().context("starting buzz-acp")?;
     info!(pid = child.id().unwrap_or_default(), "buzz-acp started");
+    match command(config, agent, &workspace, &key, &saved) {
+        Ok(probe) => {
+            tokio::spawn(capabilities::report(
+                probe,
+                workspace.clone(),
+                agent.model.clone(),
+            ));
+        }
+        Err(e) => warn!("capabilities: {e:#}"),
+    }
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
     // systemd signals every process in the unit at once; buzz-acp gets its
@@ -62,7 +80,15 @@ pub async fn run(config: &Config, name: &str) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Result<Command> {
+/// buzz-acp as the agent runs it, without arguments: the owner's settings
+/// from the web app over `agents.toml`.
+fn command(
+    config: &Config,
+    agent: &Agent,
+    workspace: &Path,
+    key: &str,
+    saved: &Settings,
+) -> Result<Command> {
     let path = agent
         .env
         .get("PATH")
@@ -120,8 +146,34 @@ fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Resul
     for (var, file) in &agent.secrets {
         command.env(var, config.read_home_secret(agent, file)?);
     }
+    if let Some(mode) = &saved.respond_to {
+        command.env("BUZZ_ACP_RESPOND_TO", mode);
+    }
+    match &saved.allowlist {
+        Some(keys) if keys.is_empty() => {
+            command.env_remove("BUZZ_ACP_RESPOND_TO_ALLOWLIST");
+        }
+        Some(keys) => {
+            command.env("BUZZ_ACP_RESPOND_TO_ALLOWLIST", keys.join(","));
+        }
+        None => {}
+    }
+    if let Some(policy) = &saved.session_policy {
+        command.env("BUZZ_ACP_SESSION_POLICY", policy);
+    }
+    if let Some(parallel) = saved.parallel {
+        command.env("BUZZ_ACP_AGENTS", parallel.to_string());
+    }
+    match saved.effort.as_deref() {
+        Some("") => {
+            command.env_remove("BUZZ_ACP_EFFORT");
+        }
+        Some(effort) => {
+            command.env("BUZZ_ACP_EFFORT", effort);
+        }
+        None => {}
+    }
     command
-        .args(&agent.args)
         .current_dir(workspace)
         .stdin(Stdio::null())
         .kill_on_drop(true);
@@ -141,6 +193,21 @@ fn set_effort(workspace: &Path, effort: &str) -> Result<()> {
     }
     settings.insert("effortLevel".into(), effort.into());
     std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+    std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Claude Code back on its own effort, once the owner chose the default.
+fn clear_effort(workspace: &Path) -> Result<()> {
+    let path = workspace.join(".claude/settings.json");
+    let Some(mut settings) = std::fs::read_to_string(&path).ok().and_then(|text| {
+        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()
+    }) else {
+        return Ok(());
+    };
+    if settings.remove("effortLevel").is_none() {
+        return Ok(());
+    }
     std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")
         .with_context(|| format!("writing {}", path.display()))
 }

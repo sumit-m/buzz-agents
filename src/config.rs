@@ -306,6 +306,12 @@ impl Config {
         self.instructions.join(format!("{}.md", agent.name))
     }
 
+    /// Where the agent's settings from the web app are kept.
+    pub fn settings_of(&self, agent: &Agent) -> PathBuf {
+        self.instructions
+            .join(format!("{}.settings.json", agent.name))
+    }
+
     /// A harness login kept in the agent's home.
     pub fn read_home_secret(&self, agent: &Agent, file: &str) -> Result<String> {
         plain_file_name(file)?;

@@ -24,7 +24,13 @@ host. An agent that should reach more runs outside Buzz.
 - **Admins** are the `buzz-agents-admin` group: they install, configure,
   read agent homes and restart agents without sudo. Agents aren't in it.
 - **Status** from the shell (`buzz-agents status`), or per agent in the web
-  app's Runtime tab (Stop/Start, Restart, its harness log).
+  app's Runtime tab (Stop/Start, Restart, its harness log, and the
+  settings the owner changes there).
+- **Effort levels:** each start, `run` asks the harness which effort levels
+  its model offers (`buzz-acp models --json --model`, once per model and
+  buzz-acp build, cached in the workspace) and prints them to the journal
+  (`buzz-agents capabilities {json}`), where the API reads them for the web
+  app's Effort picker.
 - **The web app** (buzz-web's Server agents plugin) lists the agents in
   Agents as their owner's, through `buzz-agents api`: a unit as its own
   user, `buzz-agents-api`, with no key. It answers only requests the owner
@@ -47,7 +53,7 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
 | `/etc/buzz-agents/updated` | admins | when `install.sh` last replaced what each agent runs |
 | `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.removed` for an agent deleted in the web app |
-| `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env` |
+| `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env`. Also its settings from the web app (`<agent>.settings.json`): who can send instructions, conversation context, parallel turns and effort, which `run` passes over `env` and `effort` |
 | `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state, skills and sign-ins; mage's and imagine's binary with their files in `mage/`, `imagine/`; grok in `.grok/` |
 
