@@ -31,6 +31,10 @@ host. An agent that should reach more runs outside Buzz.
   signed (NIP-98), keeps the owner's attestation of each key (NIP-OA) and
   restarts agents through polkit. An attested agent carries it as
   `BUZZ_AUTH_TAG` and in its profile.
+- **Activity:** each agent streams its session (tool calls, thinking,
+  replies) to the owner over the relay, encrypted to them
+  (`BUZZ_ACP_RELAY_OBSERVER`, on by default; `env` can set it to `false`).
+  The web app shows it live in the agent's Activity tab. Nothing is stored.
 
 ## Layout
 

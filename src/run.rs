@@ -81,6 +81,9 @@ fn command(config: &Config, agent: &Agent, workspace: &Path, key: &str) -> Resul
             command.env(name, value);
         }
     }
+    // Its session, encrypted to the owner, for the web app's Activity tab;
+    // `env` may turn it off.
+    command.env("BUZZ_ACP_RELAY_OBSERVER", "true");
     for (var, value) in config.env.iter().chain(&agent.env) {
         command.env(var, config.expand(agent, value));
     }
