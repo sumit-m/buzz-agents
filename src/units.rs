@@ -1,7 +1,7 @@
 //! The agents as systemd units: one `buzz-agent@<name>` per agent, run as its
-//! key's Unix user, plus the status bot. `install` writes these files; status
-//! and restarts go through `systemctl` (a polkit rule lets the admin group and
-//! the status bot restart agents without sudo).
+//! key's Unix user, plus the web app's API. `install` writes these files;
+//! status and restarts go through `systemctl` (a polkit rule lets the admin
+//! group and the API restart agents without sudo).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,7 +15,6 @@ use crate::config::{parse_size, Config, DEFAULT_CONFIG};
 
 pub const ADMIN_GROUP: &str = "buzz-agents-admin";
 pub const TARGET: &str = "buzz-agents.target";
-pub const STATUS_UNIT: &str = "buzz-agents-status.service";
 /// The web app's requests (`buzz-agents api`), as its own keyless user.
 pub const API_USER: &str = "buzz-agents-api";
 pub const API_SOCKET: &str = "buzz-agents-api.socket";
@@ -31,7 +30,7 @@ pub fn unit_name(agent: &str) -> String {
     format!("buzz-agent@{agent}.service")
 }
 
-/// Hardening every agent unit and the status bot share: the host is
+/// Hardening every agent unit and the API share: the host is
 /// read-only and `/home` is gone; only the unit's own home is writable.
 const HARDENING: &str = "\
 NoNewPrivileges=yes
@@ -105,40 +104,6 @@ LoadCredential={key}:{secrets}/{key}
     text
 }
 
-pub fn status_unit(config: &Config, config_path: &Path) -> Option<String> {
-    let status = config.status.as_ref()?;
-    let user = config.status_user()?;
-    Some(format!(
-        "# Written by `buzz-agents install`: the `@{name}` chat identity.
-[Unit]
-Description=Buzz agents status bot
-After=network-online.target
-Wants=network-online.target
-PartOf={TARGET}
-
-[Service]
-Type=exec
-User={user}
-Group={user}
-ExecStart={BIN} --config {config} status-bot
-WorkingDirectory=~
-ReadWritePaths={home}
-LoadCredential={key}:{secrets}/{key}
-Restart=on-failure
-RestartSec=5
-UMask=0007
-{HARDENING}
-[Install]
-WantedBy={TARGET}
-",
-        name = status.name,
-        config = config_path.display(),
-        home = config.home_of(&user).display(),
-        key = status.key,
-        secrets = config.secrets.display(),
-    ))
-}
-
 /// systemd holds the API's socket; only Caddy (which mounts its folder) and
 /// root reach it.
 pub fn api_socket() -> String {
@@ -186,7 +151,7 @@ UMask=0022
 
 pub fn target() -> String {
     format!(
-        "# Written by `buzz-agents install`: every agent and the status bot.
+        "# Written by `buzz-agents install`: every agent.
 [Unit]
 Description=Buzz agents
 Wants=network-online.target
@@ -198,10 +163,10 @@ WantedBy={}
     )
 }
 
-/// The admin group, the status bot and the API may start, stop and restart
-/// the agent units; nothing else, and no other units.
+/// The admin group and the API may start, stop and restart the agent units;
+/// nothing else, and no other units.
 pub fn polkit_rule(users: &[String]) -> String {
-    let status: String = users
+    let others: String = users
         .iter()
         .map(|u| format!(" || subject.user == \"{u}\""))
         .collect();
@@ -211,9 +176,9 @@ polkit.addRule(function (action, subject) {{
   if (action.id != \"org.freedesktop.systemd1.manage-units\") return;
   var unit = action.lookup(\"unit\") || \"\";
   var verb = action.lookup(\"verb\") || \"\";
-  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{STATUS_UNIT}\" || unit == \"{API_UNIT}\";
+  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{API_UNIT}\";
   var verbs = [\"start\", \"stop\", \"restart\", \"try-restart\"];
-  if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){status})) {{
+  if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){others})) {{
     return polkit.Result.YES;
   }}
 }});
@@ -523,8 +488,10 @@ mod tests {
 
     #[test]
     fn the_rule_names_only_agent_units() {
-        let rule = polkit_rule(&["buzz-status".into(), API_USER.into()]);
-        assert!(rule.contains("subject.isInGroup(\"buzz-agents-admin\") || subject.user == \"buzz-status\" || subject.user == \"buzz-agents-api\""));
+        let rule = polkit_rule(&[API_USER.into()]);
+        assert!(rule.contains(
+            "subject.isInGroup(\"buzz-agents-admin\") || subject.user == \"buzz-agents-api\""
+        ));
         assert!(rule.contains("unit.indexOf(\"buzz-agent@\") == 0"));
     }
 

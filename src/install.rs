@@ -19,7 +19,7 @@ use nix::unistd::{chown, Gid, Group, Uid, User};
 
 use crate::config::{Config, Harness};
 use crate::units::{
-    self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, STATUS_UNIT, TARGET, UNIT_DIR,
+    self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, TARGET, UNIT_DIR,
 };
 
 pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Result<()> {
@@ -97,10 +97,6 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         &unit_dir.join(API_UNIT),
         &units::api_unit(config, installed_config),
     )?;
-    match units::status_unit(config, installed_config) {
-        Some(text) => write(&unit_dir.join(STATUS_UNIT), &text)?,
-        None => remove(&unit_dir.join(STATUS_UNIT))?,
-    }
     let wanted: Vec<String> = config
         .agents
         .iter()
@@ -121,20 +117,11 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     }
     write(
         Path::new(POLKIT_RULE),
-        &units::polkit_rule(
-            &config
-                .status_user()
-                .into_iter()
-                .chain([API_USER.to_string()])
-                .collect::<Vec<_>>(),
-        ),
+        &units::polkit_rule(&[API_USER.to_string()]),
     )?;
 
     run("systemctl", &["daemon-reload"])?;
     let mut enable = vec!["enable", TARGET];
-    if config.status.is_some() {
-        enable.push(STATUS_UNIT);
-    }
     enable.extend(wanted.iter().map(String::as_str));
     run("systemctl", &enable)?;
     run("systemctl", &["enable", "--now", API_SOCKET])?;
@@ -186,13 +173,6 @@ fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
     Ok(())
-}
-
-fn remove(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
 }
 
 /// Agent instances with a drop-in that the config no longer lists.

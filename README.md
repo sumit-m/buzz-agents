@@ -23,8 +23,8 @@ host. An agent that should reach more runs outside Buzz.
   unit's journal: `journalctl -u buzz-agent@opus -f`.
 - **Admins** are the `buzz-agents-admin` group: they install, configure,
   read agent homes and restart agents without sudo. Agents aren't in it.
-- **Status** from the shell (`buzz-agents status`) or in chat, from an
-  optional status identity (`@agents`), itself a unit as `buzz-status`.
+- **Status** from the shell (`buzz-agents status`), or per agent in the web
+  app's Runtime tab (Stop/Start, Restart, its harness log).
 - **The web app** (buzz-web's Server agents plugin) lists the agents in
   Agents as their owner's, through `buzz-agents api`: a unit as its own
   user, `buzz-agents-api`, with no key. It answers only requests the owner
@@ -68,9 +68,8 @@ look at and clean up what agents leave; other agents can't.
    key with its home, `/opt/buzz-agents`, `/etc/buzz-agents` (copying
    `agents.toml` there the first time), the unit template
    `buzz-agent@.service` with a drop-in per agent (user, home, key,
-   `MemoryMax`), the status bot's unit, `buzz-agents.target`, and a polkit
-   rule letting admins and the status bot start, stop and restart these
-   units. Log in again so the group applies.
+   `MemoryMax`), `buzz-agents.target`, the API's units, and a polkit rule
+   letting admins and the API start, stop and restart these units. Log in again so the group applies.
 2. Install the binaries, as an admin, no sudo; run it again to update:
 
    ```sh
@@ -153,8 +152,10 @@ journalctl -u buzz-agent@mage -f
 systemctl start buzz-agents.target   # or stop
 ```
 
-In chat, the owner mentions the status identity: `@agents` (status),
-`@agents restart opus`, `@agents restart changed`, `@agents help`.
+In chat, the owner can send an agent buzz-acp's own commands, mentioning
+it in the conversation: `@opus !rotate` starts that conversation's next turn
+in a fresh session, `@opus !cancel` stops its running turn, and `/compact`
+passes through to the harness.
 
 ### In the web app
 

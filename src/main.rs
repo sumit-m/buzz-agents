@@ -1,5 +1,4 @@
 mod api;
-mod chat;
 mod config;
 mod install;
 mod profiles;
@@ -7,7 +6,6 @@ mod run;
 mod units;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -17,7 +15,7 @@ use config::Config;
 use units::Selection;
 
 /// Buzz server agents: one systemd unit per agent, each as its key's Unix
-/// user (`buzz-agent@<name>`), and the `@agents` status bot.
+/// user (`buzz-agent@<name>`), and the web app's API.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -32,8 +30,6 @@ struct Cli {
 enum Cmd {
     /// Run one agent (what its unit runs).
     Run { name: String },
-    /// Run the status bot (what its unit runs).
-    StatusBot,
     /// Answer the web app's Server agents requests (what its unit runs).
     Api {
         /// Listen here instead of on the socket systemd passes.
@@ -107,7 +103,6 @@ async fn main() -> Result<()> {
             let code = run::run(&config, &name).await?;
             std::process::exit(code);
         }
-        Cmd::StatusBot => status_bot(config).await,
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
         Cmd::Keygen { name } => keygen(&config, &name),
@@ -162,7 +157,7 @@ async fn main() -> Result<()> {
     }
 }
 
-/// The status bot and profiles trust what the agents trust (e.g. a local
+/// Profiles trust what the agents trust (e.g. a local
 /// authority).
 fn trust_config_roots(config: &Config) {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -171,24 +166,6 @@ fn trust_config_roots(config: &Config) {
             std::env::set_var(var, value);
         }
     }
-}
-
-async fn status_bot(config: Config) -> Result<()> {
-    trust_config_roots(&config);
-    let status = config
-        .status
-        .as_ref()
-        .context("no [status] section in the config")?;
-    let keys = nostr::Keys::parse(&config.read_secret(&status.key)?).context("status bot key")?;
-    let bot = chat::Bot {
-        relay: config.relay.clone(),
-        owner: config.owner.clone(),
-        name: status.name.clone(),
-        keys,
-        config: Arc::new(config),
-    };
-    bot.run().await;
-    Ok(())
 }
 
 fn check(config: &Config) -> Result<()> {
@@ -205,12 +182,6 @@ fn check(config: &Config) -> Result<()> {
             .read_secret(name)
             .and_then(|k| nostr::Keys::parse(&k).map(|_| ()).map_err(Into::into))
     };
-    if let Some(status) = &config.status {
-        report(
-            format!("status bot key `{}`", status.key),
-            key_ok(&status.key),
-        );
-    }
     for user in config.users() {
         report(
             format!("user {user}, home {}", config.home_of(&user).display()),

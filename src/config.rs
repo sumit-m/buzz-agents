@@ -33,18 +33,8 @@ pub struct Config {
     pub instructions: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    pub status: Option<StatusBot>,
     #[serde(rename = "agent", default)]
     pub agents: Vec<Agent>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StatusBot {
-    #[serde(default = "default_status_key")]
-    pub key: String,
-    #[serde(default = "default_status_name")]
-    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -139,14 +129,6 @@ fn default_instructions() -> PathBuf {
     "/etc/buzz-agents/instructions".into()
 }
 
-fn default_status_key() -> String {
-    "status.key".into()
-}
-
-fn default_status_name() -> String {
-    "agents".into()
-}
-
 const PERMISSIVE_MODES: [&str; 2] = ["auto", "bypassPermissions"];
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 
@@ -165,9 +147,6 @@ impl Config {
             bail!("relay must be a ws:// or wss:// URL");
         }
         check_hex_pubkey(&self.owner).context("owner")?;
-        if let Some(status) = &self.status {
-            user_for_key(&status.key).context("status key")?;
-        }
         let mut names = std::collections::BTreeSet::new();
         for agent in &self.agents {
             if agent.name.is_empty()
@@ -242,16 +221,9 @@ impl Config {
         user_for_key(&agent.key_name()).expect("validated")
     }
 
-    pub fn status_user(&self) -> Option<String> {
-        self.status
-            .as_ref()
-            .map(|s| user_for_key(&s.key).expect("validated"))
-    }
-
     /// Every Unix user the config needs, each once.
     pub fn users(&self) -> Vec<String> {
         let mut users: Vec<String> = self.agents.iter().map(|a| self.user_for(a)).collect();
-        users.extend(self.status_user());
         users.sort();
         users.dedup();
         users
@@ -493,8 +465,7 @@ pub mod tests {
     #[test]
     fn one_user_per_key_and_a_home_each() {
         let config = parse(
-            "[status]\n\
-             [[agent]]\nname = \"opus\"\nharness = \"claude\"\n\
+            "[[agent]]\nname = \"opus\"\nharness = \"claude\"\n\
              [[agent]]\nname = \"opus-c2\"\nharness = \"claude\"\nkey = \"opus.key\"\n\
              relay = \"wss://other.example\"\n\
              [[agent]]\nname = \"grok\"\nharness = \"custom\"\ncommand = \"~/.grok/bin/grok\"",
@@ -504,7 +475,7 @@ pub mod tests {
         let c2 = config.agent("opus-c2").unwrap();
         assert_eq!(config.user_for(opus), "buzz-opus");
         assert_eq!(config.user_for(c2), "buzz-opus");
-        assert_eq!(config.users(), ["buzz-grok", "buzz-opus", "buzz-status"]);
+        assert_eq!(config.users(), ["buzz-grok", "buzz-opus"]);
         assert_eq!(
             config.workspace_for(c2),
             Path::new("/var/lib/buzz-agents/buzz-opus/workspaces/opus-c2")

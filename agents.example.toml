@@ -5,8 +5,7 @@
 # agent's home.
 
 relay = "wss://buzz.example.org"
-# The person the agents work for: only their mentions start turns, and only
-# they can ask the status bot to restart agents.
+# The person the agents work for: only their mentions start turns.
 owner = "0000000000000000000000000000000000000000000000000000000000000000"
 # Defaults:
 # buzz_acp = "/opt/buzz-agents/bin/buzz-acp"
@@ -21,13 +20,6 @@ PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz
 # SSL_CERT_FILE = "/etc/buzz-agents/ca-bundle.pem"
 # NODE_EXTRA_CA_CERTS = "/etc/buzz-agents/private-root.crt"
 # GIT_SSL_CAINFO = "/etc/buzz-agents/ca-bundle.pem"
-
-# Optional: an identity that answers the owner's mentions with the agents'
-# status (`@agents`, `@agents restart opus`, `@agents help`). Make its key
-# with `buzz-agents keygen status.key`, add it to the relay and the channels.
-[status]
-key = "status.key"
-name = "agents"
 
 [[agent]]
 name = "opus"                       # key: opus.key unless `key` is set
