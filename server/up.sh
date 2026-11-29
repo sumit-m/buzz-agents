@@ -20,9 +20,13 @@ export BUZZ_SERVER_ENV="${BUZZ_SERVER_ENV:-$HOME/.config/buzz-server/.env}"
   exit 1
 }
 
-exec docker compose --env-file "$BUZZ_SERVER_ENV" \
-  -f "$BUZZ_SRC/deploy/compose/compose.yml" \
-  -f "$BUZZ_SRC/deploy/compose/compose.caddy.yml" \
-  -f "$BUZZ_WEB/deploy/compose.web.yml" \
-  -f "$here/compose.server.yml" \
-  "$@"
+files=(
+  -f "$BUZZ_SRC/deploy/compose/compose.yml"
+  -f "$BUZZ_SRC/deploy/compose/compose.caddy.yml"
+  -f "$BUZZ_WEB/deploy/compose.web.yml"
+  -f "$here/compose.server.yml"
+)
+# The dev host's second community port (compose.c2.yml), only when set.
+grep -q '^CADDY_HTTPS_PORT_2=.' "$BUZZ_SERVER_ENV" && files+=(-f "$here/compose.c2.yml")
+
+exec docker compose --env-file "$BUZZ_SERVER_ENV" "${files[@]}" "$@"

@@ -27,6 +27,45 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
    ```
 6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
 
+## A new VPS
+
+[vps/bootstrap.sh](vps/bootstrap.sh) sets up the base a fresh Ubuntu 26.04
+VPS needs before the steps above: your user (sudo, docker, SSH key); SSH by
+key only, no root; fail2ban; `ufw` for 22, 80 and 443; unattended security
+updates rebooting at 04:30 UTC (after the 03:30 backup); Docker with Compose
+and Buildx from Ubuntu's archive; git, curl, jq, rsync, restic and build
+tools; 4 GB of swap; the journald cap; UTC; and an empty second disk as
+`/mnt/backup` (the `BACKUP_DIR` in [env.example](env.example)). No secrets,
+domain or code: those come from WSL afterwards. Safe to run again.
+
+- **As the Euronodes recipe:** `server/vps/cloud-init.sh [user] [key.pub] >
+  recipe.yaml` (defaults: your user and `~/.ssh/id_ed25519.pub`), then paste
+  the file into the recipe field when ordering. It creates the user and key
+  first, runs the script on first boot, and reboots if an update asks.
+  Progress: `/var/log/cloud-init-output.log`.
+- **On a bare VPS:** copy the script over, then as root
+  `bash bootstrap.sh <user> "<ssh public key>"`.
+- **Block storage added later** (Euronodes attaches it only after ordering):
+  `sudo bash /root/buzz-bootstrap.sh --backup-disk <user>` runs the disk step
+  alone. It formats only an empty disk (or remounts ours), moves any backups
+  already in `/mnt/backup` onto it, and mounts it there.
+
+Then, from WSL with the key unlocked (`ssh-add`), deploy a fresh community:
+
+```sh
+server/vps/deploy.sh upn@<ip> <domain> [step...]
+```
+
+Steps, safe to rerun: `check` (SSH, DNS, builds), `sync` (checkouts and
+binaries to `~/src` there), `image` (the relay image, `docker save | load`),
+`env` (the server `.env`, secrets made on the VPS, only if missing),
+`stack` (`up.sh`, then waits for Let's Encrypt), `agents` (keys, install,
+Claude tokens and mage's config.ini, members, start), `repofiles`, `timers`
+(backup and cleanup, with linger). Grok and imagine sign in by hand after.
+
+Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
+443; UDP 443): ports Docker publishes skip `ufw`.
+
 ## Scripts
 
 | Script | What it does |
