@@ -11,6 +11,7 @@
 # runs the disk step alone, moving any backups already in /mnt/backup onto it.
 #
 # Sets up: the admin user (sudo without a password, docker, the SSH key);
+# IPv4 preferred for outgoing connections;
 # SSH by key only with no root login; fail2ban on SSH; ufw allowing 22, 80
 # and 443 (the Euronodes panel firewall holds the same rules, and also
 # covers ports Docker publishes past ufw); unattended security updates that
@@ -123,6 +124,12 @@ touch "$home/.ssh/authorized_keys"
 grep -qxF "$key" "$home/.ssh/authorized_keys" || echo "$key" >>"$home/.ssh/authorized_keys"
 chown "$user:$user" "$home/.ssh/authorized_keys"
 chmod 600 "$home/.ssh/authorized_keys"
+
+log "prefer IPv4 for outgoing connections"
+# Some services refuse hosting providers' IPv6 ranges (Google's token service
+# does, which breaks mage's sign-in); IPv4 first, IPv6 still as a fallback.
+grep -q '^precedence ::ffff:0:0/96' /etc/gai.conf 2>/dev/null ||
+  echo 'precedence ::ffff:0:0/96  100' >>/etc/gai.conf
 
 log "ssh: keys only, no root"
 cat >/etc/ssh/sshd_config.d/10-buzz.conf <<EOF
