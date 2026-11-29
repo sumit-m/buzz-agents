@@ -11,7 +11,7 @@
 # BUZZ_SRC, BUZZ_WEB and BUZZ_SERVER_ENV override where those live.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-BUZZ_SRC="${BUZZ_SRC:-$HOME/src/buzz-relay-build}"
+BUZZ_SRC="${BUZZ_SRC:-$HOME/src/buzz}"
 BUZZ_WEB="${BUZZ_WEB:-$HOME/src/buzz-web}"
 export BUZZ_SERVER_ENV="${BUZZ_SERVER_ENV:-$HOME/.config/buzz-server/.env}"
 

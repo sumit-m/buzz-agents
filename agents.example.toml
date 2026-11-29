@@ -24,7 +24,7 @@ PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz
 [[agent]]
 name = "opus"                       # key: opus.key unless `key` is set
 harness = "claude"                  # claude | codex | mage | imagine | custom
-model = "opus"                      # or sonnet
+model = "opus"                      # or sonnet, fable
 effort = "high"                     # low | medium | high | max
 # auto | bypassPermissions; any mode that still asks leaves the agent silent.
 permission_mode = "auto"

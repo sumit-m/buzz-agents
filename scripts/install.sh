@@ -39,7 +39,7 @@ fi
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 src="${SRC:-$HOME/src}"
-BUZZ_SRC="${BUZZ_SRC:-$src/buzz-relay-build}"
+BUZZ_SRC="${BUZZ_SRC:-$src/buzz}"
 MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
 MAGE_CLI_SRC="${MAGE_CLI_SRC:-$src/mage-cli}"
 IMAGINE_AGENT_SRC="${IMAGINE_AGENT_SRC:-$src/grok-imagine-agent}"

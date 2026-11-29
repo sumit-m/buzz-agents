@@ -70,7 +70,7 @@ chmod 600 "$partial/config.tar.gz" "$partial/agents.tar.gz"
 {
   echo "created $stamp"
   echo "image ${BUZZ_IMAGE:-}"
-  for repo in "${BUZZ_SRC:-$HOME/src/buzz-relay-build}" "${BUZZ_WEB:-$HOME/src/buzz-web}"; do
+  for repo in "${BUZZ_SRC:-$HOME/src/buzz}" "${BUZZ_WEB:-$HOME/src/buzz-web}"; do
     echo "$(basename "$repo") $(git -C "$repo" rev-parse --short=10 HEAD 2>/dev/null || echo '?')"
   done
 } > "$partial/manifest.txt"

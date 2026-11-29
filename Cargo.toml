@@ -22,8 +22,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Relay client (agents' profiles) and NIP-OA, from the Buzz workspace (sumit-m/buzz).
-buzz-sdk = { path = "../buzz-relay-build/crates/buzz-sdk" }
-buzz-ws-client = { path = "../buzz-relay-build/crates/buzz-ws-client" }
+buzz-sdk = { path = "../buzz/crates/buzz-sdk" }
+buzz-ws-client = { path = "../buzz/crates/buzz-ws-client" }
 nostr = { version = "0.44", features = ["nip44", "nip98"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 
