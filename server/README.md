@@ -63,6 +63,19 @@ binaries to `~/src` there), `image` (the relay image, `docker save | load`),
 Claude tokens and mage's config.ini, members, start), `repofiles`, `timers`
 (backup and cleanup, with linger). Grok and imagine sign in by hand after.
 
+To ship changes to a running server, build them here first (the web client
+with buzz-web `deploy/update.sh --no-pull`, the relay with
+`build-relay-image.sh`, agents with `cargo build --release`), then:
+
+```sh
+server/vps/deploy.sh upn@<ip> <domain> update
+```
+
+It copies the web client (live on the next page load), switches the relay
+image and restarts the stack only when the image changed, restarts only the
+agents whose binaries changed, and replaces the repository server. Keys,
+sign-ins, the server `.env` secrets and `agents.toml` stay as they are.
+
 Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 443; UDP 443): ports Docker publishes skip `ufw`.
 

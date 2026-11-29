@@ -22,6 +22,9 @@
 #             config.ini, membership in the community, then the agents start
 #   repofiles the repository server (deploy/repo-files), prebuilt here
 #   timers    backup and cleanup timers for the admin user, with linger
+#   update    (not in the default) a running server to this machine's builds:
+#             sync, the relay image when it changed, agents whose binaries
+#             changed, the repository server
 #
 # Grok and imagine sign in by hand on the VPS afterwards (README: Grok; and
 # `imagine login --no-browser`); copies of their refreshing sign-ins would
@@ -289,6 +292,38 @@ step_repofiles() {
   remote "cd ~/src/buzz-web && sudo BUZZ_RELAY_URLS=https://$domain REPO_FILES_BUILT=/tmp/repo-files.mjs deploy/repo-files/install.sh --system" | tail -2
 }
 
+# update: bring a running server up to date with this machine's builds.
+# Web client: copied (live on the next page load). Relay: when the image
+# differs from the running one, uploads it, switches BUZZ_IMAGE and
+# restarts the stack. Agents: install.sh restarts only the agents whose
+# binaries changed. Repository server: rebuilt and replaced (idle-started,
+# so the next request runs it). Keys, sign-ins, .env secrets and
+# agents.toml stay as they are.
+step_update() {
+  step_check
+  step_sync
+  local running
+  running="$(remote "grep -m1 '^BUZZ_IMAGE=' ~/.config/buzz-server/.env | cut -d= -f2")"
+  if [[ "$running" == "$image" ]]; then
+    log "relay: $image already running"
+  else
+    step_image
+    log "relay: $running -> $image"
+    remote "sed -i 's|^BUZZ_IMAGE=.*|BUZZ_IMAGE=$image|' ~/.config/buzz-server/.env &&
+      cd ~/src/buzz-agents && server/up.sh up -d --wait 2>&1 | tail -3"
+  fi
+  log "agents"
+  remote 'cd ~/src/buzz-agents && scripts/install.sh --no-build' | grep -E '^(updated|restart|everything)|restarted' || true
+  log "repository server"
+  local built
+  built="$(mktemp -d)"
+  (cd "$src/buzz-web" && bin/node server/repo-files/build.mjs "$built" >/dev/null)
+  rsync -a "$built/repo-files.mjs" "$target:/tmp/repo-files.mjs"
+  rm -rf -- "$built"
+  remote 'cd ~/src/buzz-web && REPO_FILES_BUILT=/tmp/repo-files.mjs deploy/repo-files/install.sh' | tail -1
+  remote '/opt/buzz-agents/bin/buzz-agents status'
+}
+
 step_timers() {
   log "timers"
   remote 'sudo loginctl enable-linger "$USER"
@@ -302,7 +337,7 @@ step_timers() {
 
 for step in "${steps[@]}"; do
   case "$step" in
-    check | sync | image | env | stack | agents | repofiles | timers) "step_$step" ;;
+    check | sync | image | env | stack | agents | repofiles | timers | update) "step_$step" ;;
     *) echo "deploy: unknown step $step" >&2; exit 1 ;;
   esac
 done
