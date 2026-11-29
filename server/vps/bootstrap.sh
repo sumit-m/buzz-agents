@@ -11,7 +11,7 @@
 # runs the disk step alone, moving any backups already in /mnt/backup onto it.
 #
 # Sets up: the admin user (sudo without a password, docker, the SSH key);
-# IPv4 preferred for outgoing connections;
+# no IPv6 on the public interface (loopback keeps ::1);
 # SSH by key only with no root login; fail2ban on SSH; ufw allowing 22, 80
 # and 443 (the Euronodes panel firewall holds the same rules, and also
 # covers ports Docker publishes past ufw); unattended security updates that
@@ -125,9 +125,23 @@ grep -qxF "$key" "$home/.ssh/authorized_keys" || echo "$key" >>"$home/.ssh/autho
 chown "$user:$user" "$home/.ssh/authorized_keys"
 chmod 600 "$home/.ssh/authorized_keys"
 
-log "prefer IPv4 for outgoing connections"
-# Some services refuse hosting providers' IPv6 ranges (Google's token service
-# does, which breaks mage's sign-in); IPv4 first, IPv6 still as a fallback.
+log "IPv4 only on the public interface"
+# Nothing is served over IPv6, and some services refuse hosting providers'
+# IPv6 ranges (Google's token service does, which breaks mage's sign-in), so
+# the public interface has no IPv6; loopback keeps ::1. netplan stops router
+# advertisements bringing it back at boot; sysctl turns it off now.
+iface="$(ip -4 route show default | awk '{print $5; exit}')"
+if [[ -n "$iface" ]]; then
+  printf '%s\n' \
+    "# Buzz: no IPv6 on the public interface. IPv4 stays as cloud-init set it." \
+    "network:" "  version: 2" "  ethernets:" "    $iface:" \
+    "      accept-ra: false" "      link-local: []" >/etc/netplan/90-buzz-no-ipv6.yaml
+  chmod 600 /etc/netplan/90-buzz-no-ipv6.yaml
+  netplan generate
+  echo "net.ipv6.conf.$iface.disable_ipv6 = 1" >/etc/sysctl.d/90-buzz-no-ipv6.conf
+  sysctl -q -p /etc/sysctl.d/90-buzz-no-ipv6.conf
+fi
+# Programs that still look up IPv6 addresses try IPv4 first.
 grep -q '^precedence ::ffff:0:0/96' /etc/gai.conf 2>/dev/null ||
   echo 'precedence ::ffff:0:0/96  100' >>/etc/gai.conf
 
