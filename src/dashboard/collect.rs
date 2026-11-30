@@ -1,0 +1,522 @@
+//! `buzz-agents collect`: what the owner's dashboard shows, gathered as root
+//! every minute into `STATS`. Cheap metrics each run; the database, disk use
+//! and certificates every 10 minutes; updates hourly; the backup snapshots
+//! when the repository changes.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use nix::unistd::{chown, Group, User};
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+use tracing::warn;
+
+use super::backups::{self, Backups, Paths, Snapshot};
+use super::db::Database;
+use super::server::{self, now, read_json, write_json, CpuSample};
+use super::storage::{self, Storage};
+use super::{AgentRow, Community, Stats, CACHE, STATS};
+use crate::config::Config;
+use crate::folders;
+use crate::units::{self, API_USER};
+
+const PROJECT: &str = "buzz-prod";
+const TOOL_IMAGE: &str = "buzz-backup:1";
+const CPU_WINDOW_SECS: u64 = 300;
+const FIGURES_SECS: u64 = 600;
+const STORAGE_SECS: u64 = 600;
+const UPDATES_SECS: u64 = 3600;
+const SNAPSHOTS_SECS: u64 = 3600;
+const CERT_WARN_SECS: u64 = 14 * 86_400;
+pub const BACKUPS_OFF: &str = "backups off";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Cache {
+    cpu: Vec<CpuSample>,
+    figures: BTreeMap<String, (u64, serde_json::Value)>,
+    storage: Storage,
+    repositories: BTreeMap<String, Vec<(String, u64)>>,
+    folder_sizes: BTreeMap<String, u64>,
+    certs: BTreeMap<String, u64>,
+    certs_at: u64,
+    updates: Option<(u32, u32)>,
+    updates_at: u64,
+    snapshots: Vec<Snapshot>,
+    snapshots_seen: u64,
+    snapshots_at: u64,
+}
+
+/// The admin user's server checkout and its `.env`.
+struct Setup {
+    paths: Paths,
+    database: Database,
+}
+
+fn parse_env(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            Some((
+                key.trim().to_string(),
+                value
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn setup() -> Result<Setup> {
+    let admin = std::env::var("BUZZ_ADMIN").context("BUZZ_ADMIN (the unit sets it)")?;
+    let home = User::from_name(&admin)?
+        .with_context(|| format!("no user {admin}"))?
+        .dir;
+    let env_file = home.join(".config/buzz-server/.env");
+    let env = parse_env(
+        &std::fs::read_to_string(&env_file)
+            .with_context(|| format!("reading {}", env_file.display()))?,
+    );
+    let backup_dir = env
+        .get("BACKUP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share/buzz-backups"));
+    Ok(Setup {
+        database: Database {
+            container: format!("{PROJECT}-postgres-1"),
+            name: env.get("POSTGRES_DB").cloned().unwrap_or("buzz".into()),
+            superuser: env.get("POSTGRES_USER").cloned().unwrap_or("buzz".into()),
+        },
+        paths: Paths {
+            admin,
+            server: home.join("src/buzz-agents/server"),
+            backup_dir,
+        },
+    })
+}
+
+pub async fn collect(config: &Config) -> Result<()> {
+    let setup = setup()?;
+    let at = now();
+    let mut cache: Cache = read_json(&super::path(CACHE)).unwrap_or_default();
+    let mut stats = Stats {
+        at,
+        ..Stats::default()
+    };
+
+    let containers = server::containers(PROJECT).await;
+    cache.cpu.push(server::cpu_sample(at, &containers)?);
+    cache
+        .cpu
+        .retain(|s| at.saturating_sub(s.at) <= CPU_WINDOW_SECS);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    stats.server.cpu = server::cpu_split(&cache.cpu, cores);
+    stats.server.memory = server::memory(&containers)?;
+    stats.server.uptime_secs = server::uptime();
+    stats.server.reboot_required = server::reboot_required();
+    if at.saturating_sub(cache.updates_at) >= UPDATES_SECS {
+        cache.updates = server::updates().await;
+        cache.updates_at = at;
+    }
+    stats.server.updates = cache.updates.map(|u| u.0);
+    stats.server.security_updates = cache.updates.map(|u| u.1);
+
+    let hosts = hosts(config);
+    for host in &hosts {
+        let fresh = cache
+            .figures
+            .get(host)
+            .is_some_and(|(when, _)| at.saturating_sub(*when) < FIGURES_SECS);
+        if !fresh {
+            match setup.database.community(host).await {
+                Ok(figures) => {
+                    cache.figures.insert(host.clone(), (at, figures));
+                }
+                Err(e) => stats.errors.push(format!("{host}: {e:#}")),
+            }
+        }
+    }
+
+    if at.saturating_sub(cache.storage.at) >= STORAGE_SECS {
+        refresh_storage(config, &setup, &hosts, &mut cache).await;
+    }
+    if at.saturating_sub(cache.certs_at) >= STORAGE_SECS {
+        cache.certs = certificates().await;
+        cache.certs_at = at;
+    }
+    stats.storage = cache.storage.clone();
+    if let Some((total, used)) = server::df(Path::new("/")).await {
+        let buzz: u64 = stats.storage.parts.values().sum();
+        stats.server.disk = server::Split {
+            total,
+            buzz: buzz.min(used),
+            other: used.saturating_sub(buzz),
+        };
+    }
+
+    stats.backups = read_backups(&setup.paths, &mut cache, at).await;
+    super::jobs::settle_dead_job().await;
+
+    let status = units::status(config).await.unwrap_or_default();
+    for host in &hosts {
+        let figures = cache
+            .figures
+            .get(host)
+            .map(|(_, f)| f.clone())
+            .unwrap_or_default();
+        let mut community = Community {
+            owner: figures["owner"].as_str().map(str::to_lowercase),
+            cert_expiry: cache.certs.get(host_name(host)).copied(),
+            agents: agent_rows(config, host, &status, &figures),
+            folders: folder_rows(config, host, &cache),
+            repositories: figures["communityId"]
+                .as_str()
+                .and_then(|id| cache.repositories.get(id))
+                .cloned()
+                .unwrap_or_default(),
+            figures,
+            attention: Vec::new(),
+        };
+        community.attention = attention(&stats, &community, at);
+        stats.communities.insert(host.clone(), community);
+    }
+
+    let cache_path = super::path(CACHE);
+    std::fs::create_dir_all(cache_path.parent().context("cache dir")?)?;
+    write_json(&cache_path, &cache, 0o600)?;
+    publish(&stats)
+}
+
+/// Writes `STATS` for the API: root's, readable by its group.
+fn publish(stats: &Stats) -> Result<()> {
+    let target = super::path(STATS);
+    let dir = target.parent().context("stats dir")?;
+    let api = Group::from_name(API_USER)?.map(|g| g.gid);
+    let root = nix::unistd::geteuid().is_root();
+    std::fs::create_dir_all(dir)?;
+    if root {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))?;
+        chown(dir, None, api)?;
+    }
+    let tmp = target.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(stats)?)?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o640))?;
+    if root {
+        chown(&tmp, None, api)?;
+    }
+    std::fs::rename(&tmp, &target).with_context(|| format!("writing {}", target.display()))
+}
+
+/// Every community this server's agents work in.
+fn hosts(config: &Config) -> Vec<String> {
+    let mut all: Vec<String> = std::iter::once(config.relay.as_str())
+        .chain(config.agents.iter().map(|a| config.relay_for(a)))
+        .filter_map(|relay| folders::community_of(relay).ok())
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// `localhost` for `localhost:8443`: certificates are per name.
+fn host_name(host: &str) -> &str {
+    host.split(':').next().unwrap_or(host)
+}
+
+fn agent_rows(
+    config: &Config,
+    host: &str,
+    status: &[units::AgentStatus],
+    figures: &serde_json::Value,
+) -> Vec<AgentRow> {
+    let turns: BTreeMap<String, (u64, u64, u64)> = figures["agentTurns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row[0].as_str()?.to_string(),
+                (row[2].as_u64()?, row[3].as_u64()?, row[4].as_u64()?),
+            ))
+        })
+        .collect();
+    config
+        .agents
+        .iter()
+        .filter(|a| folders::community_of(config.relay_for(a)).ok().as_deref() == Some(host))
+        .filter(|a| !config.removed_marker(a).exists())
+        .map(|agent| {
+            let pubkey = config.pubkey_of(agent);
+            let unit = status.iter().find(|s| s.name == agent.name);
+            let (turns, before, failed) = pubkey
+                .as_ref()
+                .and_then(|p| turns.get(p))
+                .copied()
+                .unwrap_or_default();
+            AgentRow {
+                name: agent.name.clone(),
+                harness: agent.harness.name().to_string(),
+                state: unit.map_or("unknown".into(), |s| s.state.clone()),
+                since: unit.and_then(|s| s.since),
+                restarts: unit.map_or(0, |s| s.restarts),
+                memory: unit.and_then(|s| s.memory.current),
+                pubkey,
+                turns,
+                turns_before: before,
+                failed,
+            }
+        })
+        .collect()
+}
+
+fn folder_rows(config: &Config, host: &str, cache: &Cache) -> Vec<(String, String, u64)> {
+    let registry = folders::Registry::load(&config.folders).unwrap_or_default();
+    let mut rows: Vec<(String, String, u64)> = registry
+        .folders
+        .iter()
+        .filter(|f| f.community == host)
+        .map(|f| {
+            let key = format!("{}/{}", f.community, f.name);
+            (
+                f.name.clone(),
+                f.channel.clone(),
+                cache.folder_sizes.get(&key).copied().unwrap_or(0),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+    rows
+}
+
+fn attention(stats: &Stats, community: &Community, at: u64) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !stats.backups.enabled {
+        reasons.push(BACKUPS_OFF.to_string());
+    } else if stats.backups.last_run.result == "failed" {
+        reasons.push("the last backup failed".to_string());
+    }
+    for agent in &community.agents {
+        if agent.state != "running" {
+            reasons.push(format!("{} {}", agent.name, agent.state));
+        }
+    }
+    if stats.server.reboot_required {
+        reasons.push("a reboot is needed".to_string());
+    }
+    if let Some(expiry) = community.cert_expiry {
+        if expiry.saturating_sub(at) < CERT_WARN_SECS {
+            reasons.push("the certificate expires soon".to_string());
+        }
+    }
+    reasons
+}
+
+async fn read_backups(paths: &Paths, cache: &mut Cache, at: u64) -> Backups {
+    let repo = paths.repo();
+    if !repo.join("config").exists() {
+        cache.snapshots.clear();
+    }
+    let changed = backups::snapshots_changed(&repo);
+    if repo.join("config").exists()
+        && (changed != cache.snapshots_seen
+            || at.saturating_sub(cache.snapshots_at) >= SNAPSHOTS_SECS)
+    {
+        match backups::snapshots(paths).await {
+            Ok(found) => {
+                cache.snapshots = found;
+                cache.snapshots_seen = changed;
+                cache.snapshots_at = at;
+            }
+            Err(e) => warn!("snapshots: {e:#}"),
+        }
+    }
+    let service = backups::show(
+        backups::SERVICE,
+        "ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp",
+    )
+    .await;
+    let off_since = backups::off_since();
+    Backups {
+        enabled: off_since.is_none(),
+        off_since,
+        last_run: backups::last_run(&service),
+        next_run: backups::next_run().await,
+        restored: backups::restored(&paths.backup_dir),
+        volume: server::df(&paths.backup_dir).await,
+        snapshots: cache.snapshots.clone(),
+        read_at: cache.snapshots_at,
+    }
+}
+
+async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache: &mut Cache) {
+    let mut parts = BTreeMap::new();
+    let database = cache
+        .figures
+        .values()
+        .find_map(|(_, f)| f["databaseBytes"].as_u64())
+        .unwrap_or(0);
+    parts.insert("database".to_string(), database);
+
+    // MinIO: media, with the git packs under repos/<community>/<owner>/<repo>.
+    let minio = format!("{PROJECT}_buzz-minio-data");
+    let listing = docker_du(
+        &minio,
+        "du -sb /v/buzz-media /v/buzz-media/_meta /v/buzz-media/repos 2>/dev/null; \
+         du -sb /v/buzz-media/repos/*/*/* 2>/dev/null",
+    )
+    .await;
+    let size_of = |path: &str| {
+        listing
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(0, |(_, b)| *b)
+    };
+    let bucket = size_of("/v/buzz-media");
+    let repos = size_of("/v/buzz-media/repos");
+    parts.insert(
+        "media".to_string(),
+        bucket.saturating_sub(repos + size_of("/v/buzz-media/_meta")),
+    );
+    let git_volume = storage::volume_size(&format!("{PROJECT}_buzz-git-data"), TOOL_IMAGE).await;
+    parts.insert("git".to_string(), repos + git_volume);
+
+    cache.repositories.clear();
+    for (path, bytes) in &listing {
+        let mut segments = path.trim_start_matches("/v/buzz-media/repos/").split('/');
+        if !path.starts_with("/v/buzz-media/repos/") {
+            continue;
+        }
+        if let (Some(community), Some(_owner), Some(repo)) =
+            (segments.next(), segments.next(), segments.next())
+        {
+            cache
+                .repositories
+                .entry(community.to_string())
+                .or_default()
+                .push((repo.to_string(), *bytes));
+        }
+    }
+    for list in cache.repositories.values_mut() {
+        list.sort_by_key(|r| std::cmp::Reverse(r.1));
+    }
+
+    let root = folders::root();
+    parts.insert("folders".to_string(), storage::du(&root).await);
+    cache.folder_sizes.clear();
+    let registry = folders::Registry::load(&config.folders).unwrap_or_default();
+    for folder in registry
+        .folders
+        .iter()
+        .filter(|f| hosts.contains(&f.community))
+    {
+        let dir = root.join(&folder.community).join(&folder.name);
+        cache.folder_sizes.insert(
+            format!("{}/{}", folder.community, folder.name),
+            storage::du(&dir).await,
+        );
+    }
+    parts.insert("workspaces".to_string(), storage::du(&config.homes).await);
+    // Backups on the main disk count against it; on their own volume they
+    // show in the backup section.
+    let same_disk = server::df(&setup.paths.backup_dir).await == server::df(Path::new("/")).await;
+    parts.insert(
+        "backups".to_string(),
+        if same_disk {
+            storage::du(&setup.paths.backup_dir).await
+        } else {
+            0
+        },
+    );
+
+    let at = now();
+    let disk = server::df(Path::new("/")).await.unwrap_or_default();
+    let mut history = std::mem::take(&mut cache.storage.history);
+    storage::remember(&mut history, at, disk.1);
+    cache.storage = Storage {
+        days_left: storage::days_left(&history, disk.0.saturating_sub(disk.1)),
+        parts,
+        disk,
+        history,
+        at,
+    };
+}
+
+/// `du -sb` lines run in a container on a volume: (path, bytes).
+async fn docker_du(volume: &str, script: &str) -> Vec<(String, u64)> {
+    let Ok(output) = Command::new("docker")
+        .args(["run", "--rm", "-v"])
+        .arg(format!("{volume}:/v:ro"))
+        .args([TOOL_IMAGE, "sh", "-c", script])
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (bytes, path) = line.split_once('\t')?;
+            Some((path.to_string(), bytes.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Caddy's certificates, read from its volume: name → expiry.
+async fn certificates() -> BTreeMap<String, u64> {
+    let volume = format!("{PROJECT}_buzz-caddy-data");
+    let Ok(output) = Command::new("docker")
+        .args(["run", "--rm", "-v"])
+        .arg(format!("{volume}:/v:ro"))
+        .args([
+            TOOL_IMAGE,
+            "sh",
+            "-c",
+            // Caddy's own authority (tls internal) renews by itself.
+            "find /v/caddy/certificates -name '*.crt' ! -path '*/certificates/local/*' | while read -r f; do echo \"== $f\"; cat \"$f\"; done",
+        ])
+        .output()
+        .await
+    else {
+        return BTreeMap::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let dir = std::env::temp_dir().join(format!("buzz-certs-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut found = BTreeMap::new();
+    for block in text.split("== ").filter(|b| !b.trim().is_empty()) {
+        let Some((path, pem)) = block.split_once('\n') else {
+            continue;
+        };
+        let Some(name) = Path::new(path.trim())
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let file = dir.join("cert.pem");
+        if std::fs::write(&file, pem).is_ok() {
+            if let Some(expiry) = server::certificate_expiry(&file).await {
+                found.insert(name, expiry);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_files_read_as_settings() {
+        let env = parse_env("# comment\nBACKUP_DIR=/mnt/backup/buzz\nPOSTGRES_USER=\"buzz\"\n");
+        assert_eq!(env["BACKUP_DIR"], "/mnt/backup/buzz");
+        assert_eq!(env["POSTGRES_USER"], "buzz");
+    }
+}

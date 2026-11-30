@@ -22,6 +22,11 @@
 #
 #   server/backup.sh          a snapshot
 #   server/backup.sh --init   the password and the repository, once
+#   server/backup.sh --before-restore <snapshot ID>
+#                             the snapshot a restore takes first, tagged
+#                             before-restore and restores:<ID>; the newest 5
+#                             are kept
+# One backup or restore runs at a time; another waits up to an hour.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=restic.sh
@@ -67,6 +72,12 @@ fi
   echo "no restic repository at $repo; run server/backup.sh --init once" >&2
   exit 1
 }
+tags=(--tag nightly)
+if [[ "${1:-}" == --before-restore ]]; then
+  tags=(--tag before-restore --tag "restores:${2:?the snapshot being restored}")
+fi
+exec 9> "$BACKUP_DIR/.lock"
+flock -w 3600 9 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 umask 077
 staging="$BACKUP_DIR/staging"
@@ -119,7 +130,7 @@ if [[ -d "$folders" ]]; then
 fi
 
 echo "restic backup"
-restic_run "${mounts[@]}" -- backup --tag nightly \
+restic_run "${mounts[@]}" -- backup "${tags[@]}" \
   --iexclude "$folders/**/*.db" --iexclude "$folders/**/*.sqlite" --iexclude "$folders/**/*.sqlite3" \
   --iexclude "$folders/**/*.db-*" --iexclude "$folders/**/*.sqlite-*" --iexclude "$folders/**/*.sqlite3-*" \
   --exclude "$folders/**/.buzz-upload-*" --exclude "$folders/**/.upload-*.tmp" \
@@ -131,6 +142,7 @@ forget=(forget --tag nightly --group-by host,tags
   --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --keep-yearly 3)
 [[ "$(date -u +%u)" == 7 ]] && forget+=(--prune)
 restic_run -- "${forget[@]}" | tail -3
+restic_run -- forget --tag before-restore --group-by host --keep-last 5 > /dev/null
 if [[ "$(date -u +%d)" == 01 ]]; then
   echo "restic check"
   restic_run -- check

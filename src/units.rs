@@ -143,7 +143,7 @@ User={API_USER}
 Group={API_USER}
 SupplementaryGroups=systemd-journal
 ExecStart={BIN} --config {config} api
-ReadWritePaths={auth} {instructions}
+ReadWritePaths={auth} {instructions} {state}
 Restart=on-failure
 RestartSec=5
 UMask=0022
@@ -151,7 +151,109 @@ UMask=0022
         config = config_path.display(),
         auth = config.auth.display(),
         instructions = config.instructions.display(),
+        state = crate::dashboard::STATE_DIR,
     )
+}
+
+/// The owner's dashboard as root: the collector every minute, and the job
+/// unit the API starts for a download or a restore. `admin` owns the
+/// server checkout and its backups.
+pub fn dashboard_units(config_path: &Path, admin: &str) -> Vec<(String, String)> {
+    let config = config_path.display();
+    vec![
+        (
+            crate::dashboard::COLLECT_UNIT.to_string(),
+            format!(
+                "# Written by `buzz-agents install`: the owner's dashboard figures.
+[Unit]
+Description=Buzz dashboard metrics
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=BUZZ_ADMIN={admin}
+ExecStart={BIN} --config {config} collect
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5min
+"
+            ),
+        ),
+        (
+            "buzz-admin-collect.timer".to_string(),
+            "# Written by `buzz-agents install`.
+[Unit]
+Description=Buzz dashboard metrics (every minute)
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"
+            .to_string(),
+        ),
+        (
+            crate::dashboard::JOB_UNIT.to_string(),
+            format!(
+                "# Written by `buzz-agents install`: a download or restore the dashboard asked for.
+[Unit]
+Description=Buzz dashboard job
+
+[Service]
+Type=oneshot
+Environment=BUZZ_ADMIN={admin}
+ExecStart={BIN} --config {config} admin-job
+TimeoutStartSec=12h
+"
+            ),
+        ),
+    ]
+}
+
+/// The nightly backup as the admin user (server/backup.sh), skipped while
+/// the owner has it switched off in the dashboard.
+pub fn backup_units(admin: &str, home: &Path) -> Vec<(String, String)> {
+    vec![
+        (
+            "buzz-backup.service".to_string(),
+            format!(
+                "# Written by `buzz-agents install`: the nightly backup.
+[Unit]
+Description=Buzz server backup
+ConditionPathExists=!{marker}
+After=docker.service
+
+[Service]
+Type=oneshot
+User={admin}
+ExecStart={script}
+Nice=10
+IOSchedulingClass=idle
+",
+                marker = crate::dashboard::backups::OFF_MARKER,
+                script = home.join("src/buzz-agents/server/backup.sh").display(),
+            ),
+        ),
+        (
+            "buzz-backup.timer".to_string(),
+            "# Written by `buzz-agents install`.
+[Unit]
+Description=Buzz server backup (nightly)
+
+[Timer]
+OnCalendar=*-*-* 03:30 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
+"
+            .to_string(),
+        ),
+    ]
 }
 
 pub fn target() -> String {
@@ -181,13 +283,16 @@ polkit.addRule(function (action, subject) {{
   if (action.id != \"org.freedesktop.systemd1.manage-units\") return;
   var unit = action.lookup(\"unit\") || \"\";
   var verb = action.lookup(\"verb\") || \"\";
-  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{API_UNIT}\";
+  var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{API_UNIT}\"
+    || unit == \"{collect}\" || unit == \"{job}\";
   var verbs = [\"start\", \"stop\", \"restart\", \"try-restart\"];
   if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){others})) {{
     return polkit.Result.YES;
   }}
 }});
-"
+",
+        collect = crate::dashboard::COLLECT_UNIT,
+        job = crate::dashboard::JOB_UNIT,
     )
 }
 

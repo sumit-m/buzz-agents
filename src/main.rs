@@ -1,6 +1,7 @@
 mod api;
 mod capabilities;
 mod config;
+mod dashboard;
 mod folders;
 mod install;
 mod profiles;
@@ -77,6 +78,11 @@ enum Cmd {
         #[arg(long)]
         admin: Option<String>,
     },
+    /// Gather the owner's dashboard metrics (what its root timer runs).
+    Collect,
+    /// Run the download or restore the dashboard asked for (what its root
+    /// unit runs).
+    AdminJob,
     /// Folders: shared, unversioned directories bound to a channel.
     Folder {
         #[command(subcommand)]
@@ -120,6 +126,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
+        Cmd::Collect => dashboard::collect::collect(&config).await,
+        Cmd::AdminJob => dashboard::jobs::run(&config).await,
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
         Cmd::Folder { command } => {

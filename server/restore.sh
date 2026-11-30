@@ -16,6 +16,9 @@
 # make the admin user, the agents and buzz-repo-files first.
 #
 # Single files: server/restic.sh restore latest --include <path> --target out
+#
+# One backup or restore runs at a time; another waits up to an hour. A
+# restore that finishes is recorded in BACKUP_DIR/last-restore.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=restic.sh
@@ -47,6 +50,9 @@ for arg in "$@"; do
   esac
 done
 ((yes)) || { echo "this replaces the stack's data; pass --yes" >&2; exit 1; }
+
+exec 9> "$BACKUP_DIR/.lock"
+flock -w 3600 9 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 snapshot="$wanted"
 if [[ "$wanted" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
@@ -127,3 +133,4 @@ fi
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
+printf '{"at": "%s", "snapshot": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$snapshot" > "$BACKUP_DIR/last-restore"

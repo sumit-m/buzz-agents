@@ -1,8 +1,0 @@
-[Unit]
-Description=Buzz server backup
-
-[Service]
-Type=oneshot
-ExecStart=%h/src/buzz-agents/server/backup.sh
-Nice=10
-IOSchedulingClass=idle

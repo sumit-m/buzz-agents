@@ -21,13 +21,19 @@
 #             agents' keys, scripts/install.sh, the Claude tokens and mage's
 #             config.ini, membership in the community, then the agents start
 #   repofiles the repository server (deploy/repo-files), prebuilt here
-#   timers    backup and cleanup timers for the admin user, with linger
+#   timers    the cleanup timer for the admin user, with linger (the
+#             nightly backup is a system timer `agents` installs)
 #   backups   the restic repository for backup.sh and its password
 #             (BACKUP_DIR/restic, restic-password beside the server .env);
 #             once, then copy the password into a password manager
 #   update    (not in the default) a running server to this machine's builds:
 #             sync, the relay image when it changed, agents whose binaries
 #             changed, the repository server
+#   dashboard (not in the default; once, after `update`, on a server deployed
+#             before the owner's dashboard) buzz-agents install (the
+#             dashboard's collector and job units, the nightly backup as a
+#             system timer in place of the admin user's), Caddy's new route,
+#             and a first collection. A first deploy gets this from `agents`.
 #   folders   (not in the default; once, after `update`, on a server deployed
 #             before Folders) the Folders setup: buzz-agents install (group
 #             buzz-folders, the agents' unit), the repository server's
@@ -350,9 +356,23 @@ step_timers() {
     install -d ~/.config/systemd/user
     install -m 644 ~/src/buzz-agents/systemd/user/buzz-*.service ~/src/buzz-agents/systemd/user/buzz-*.timer ~/.config/systemd/user/
     systemctl --user daemon-reload
-    systemctl --user enable --now buzz-backup.timer buzz-cleanup.timer
+    systemctl --user enable --now buzz-cleanup.timer
     systemctl --user list-timers "buzz-*" --no-pager | head -5'
   log "health timers need HEALTH_CHANNEL in the server .env first (server/README)"
+}
+
+step_dashboard() {
+  log "dashboard: buzz-agents install"
+  remote 'sudo ~/src/buzz-agents/target/release/buzz-agents --config /etc/buzz-agents/agents.toml install' | tail -3
+  log "dashboard: the nightly backup moves to its system timer"
+  remote 'systemctl --user disable --now buzz-backup.timer 2>/dev/null || true
+    rm -f ~/.config/systemd/user/buzz-backup.service ~/.config/systemd/user/buzz-backup.timer
+    systemctl --user daemon-reload
+    systemctl list-timers buzz-backup.timer buzz-admin-collect.timer --no-pager | head -3'
+  log "dashboard: Caddy (/server-admin/)"
+  remote 'cd ~/src/buzz-agents && server/up.sh exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>&1 | tail -1'
+  log "dashboard: first collection"
+  remote 'sudo systemctl start buzz-admin-collect.service && sudo test -s /run/buzz-admin/stats.json && echo "stats written"'
 }
 
 step_backups() {
@@ -362,7 +382,7 @@ step_backups() {
 
 for step in "${steps[@]}"; do
   case "$step" in
-    check | sync | image | env | stack | agents | repofiles | timers | backups | update | folders) "step_$step" ;;
+    check | sync | image | env | stack | agents | repofiles | timers | backups | update | folders | dashboard) "step_$step" ;;
     *) echo "deploy: unknown step $step" >&2; exit 1 ;;
   esac
 done

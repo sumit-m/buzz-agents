@@ -25,6 +25,10 @@
 //!   POST /server-agents/agents/<pubkey>/settings  the same: kept for every
 //!        agent with the key, restarting those that run
 //!   GET  /server-agents/agents/<pubkey>/log?lines=N  the tail of its journal
+//!
+//! It also answers the owner's dashboard, `/server-admin/`
+//! (`crate::dashboard::api`). The owner is the community's in the relay
+//! database, as the dashboard's collector last read it.
 
 use std::convert::Infallible;
 use std::os::fd::FromRawFd;
@@ -33,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
@@ -51,6 +56,7 @@ use tracing::{info, warn};
 
 use crate::capabilities;
 use crate::config::{Agent, Config};
+use crate::dashboard::api::{self as admin, Answer};
 use crate::settings::{self, Settings};
 use crate::units::{self, Selection};
 
@@ -109,7 +115,30 @@ impl From<anyhow::Error> for Refusal {
     }
 }
 
-async fn handle(config_path: &Path, request: Request<Incoming>) -> Response<Full<Bytes>> {
+type Reply = Response<BoxBody<Bytes, std::io::Error>>;
+
+fn boxed(response: Response<Full<Bytes>>) -> Reply {
+    response.map(|body| body.map_err(|never| match never {}).boxed())
+}
+
+fn answer(answer: Answer) -> Reply {
+    match answer {
+        Answer::Json(status, value) => boxed(reply(status, &value)),
+        Answer::Done => boxed(done()),
+        Answer::Archive { name, body } => {
+            let mut response = Response::new(body.boxed());
+            let headers = response.headers_mut();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/x-tar"));
+            if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+                headers.insert(hyper::header::CONTENT_DISPOSITION, value);
+            }
+            headers.insert(hyper::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+    }
+}
+
+async fn handle(config_path: &Path, request: Request<Incoming>) -> Reply {
     // A page switches community in place, so a page of one community on
     // this server calls another's API: those origins get CORS.
     let origin = request
@@ -121,7 +150,16 @@ async fn handle(config_path: &Path, request: Request<Incoming>) -> Response<Full
             Config::load(config_path)
                 .is_ok_and(|config| community_origins(&config).contains(origin))
         });
-    let mut response = if request.method() == Method::OPTIONS {
+    let path = request.uri().path().to_string();
+    let mut response = if request.method() == Method::GET
+        && path.starts_with(&format!("{}download/", admin::PREFIX))
+    {
+        // A link a signed request made; the browser fetches it itself.
+        match admin::download(&path).await {
+            Ok(found) => answer(found),
+            Err(admin::Refused(status, message)) => boxed(reply(status, &json!({ "error": message }))),
+        }
+    } else if request.method() == Method::OPTIONS {
         let mut response = done();
         let headers = response.headers_mut();
         headers.insert(
@@ -133,11 +171,11 @@ async fn handle(config_path: &Path, request: Request<Incoming>) -> Response<Full
             HeaderValue::from_static("authorization, content-type"),
         );
         headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
-        response
+        boxed(response)
     } else {
         match respond(config_path, request).await {
             Ok(response) => response,
-            Err(Refusal(status, message)) => reply(status, &json!({ "error": message })),
+            Err(Refusal(status, message)) => boxed(reply(status, &json!({ "error": message }))),
         }
     };
     let headers = response.headers_mut();
@@ -173,10 +211,7 @@ fn done() -> Response<Full<Bytes>> {
     response
 }
 
-async fn respond(
-    config_path: &Path,
-    request: Request<Incoming>,
-) -> Result<Response<Full<Bytes>>, Refusal> {
+async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply, Refusal> {
     let host = request
         .headers()
         .get(HOST)
@@ -202,9 +237,32 @@ async fn respond(
         .to_bytes();
 
     let config = Config::load(config_path)?;
-    signed_by_owner(&config, &host, &method, &target, &authorization, &body)?;
+    let owner = admin::owner_of(&config, &host);
+    signed_by_owner(&owner, &host, &method, &target, &authorization, &body)?;
 
     let path = target.split('?').next().unwrap_or_default();
+    if path.starts_with(admin::PREFIX) {
+        return admin::respond(&host, &owner, &method, path, &body)
+            .await
+            .map(answer)
+            .map_err(|admin::Refused(status, message)| Refusal(status, message));
+    }
+    agents(&config, &host, &method, &target, path, &body)
+        .await
+        .map(boxed)
+}
+
+async fn agents(
+    config: &Config,
+    host: &str,
+    method: &Method,
+    target: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, Refusal> {
+    let host = host.to_string();
+    let method = method.clone();
+    let target = target.to_string();
     let rest = path
         .strip_prefix(PREFIX)
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "no such route"))?;
@@ -215,45 +273,45 @@ async fn respond(
         .collect();
     let segments: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     match (&method, segments.as_slice()) {
-        (&Method::GET, [""]) => Ok(reply(StatusCode::OK, &listing(&config, &here))),
+        (&Method::GET, [""]) => Ok(reply(StatusCode::OK, &listing(config, &here))),
         (&Method::POST, [pubkey, "activate"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            activate(&config, agents[0], pubkey, &body).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            activate(config, agents[0], pubkey, body).await
         }
         (&Method::POST, [pubkey, "profile"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            profile(agents[0], &body)
+            let agents = with_pubkey(config, &here, pubkey)?;
+            profile(agents[0], body)
         }
         (&Method::POST, [pubkey, "remove"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            take_out(&config, agents[0]).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            take_out(config, agents[0]).await
         }
         (&Method::GET, [pubkey, "runtime"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            runtime(&config, agents[0]).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            runtime(config, agents[0]).await
         }
         (&Method::POST, [pubkey, verb @ ("restart" | "start" | "stop")]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            control(&config, agents[0], verb).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            control(config, agents[0], verb).await
         }
         (&Method::GET, [pubkey, "instructions"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            instructions(&config, agents[0])
+            let agents = with_pubkey(config, &here, pubkey)?;
+            instructions(config, agents[0])
         }
         (&Method::POST, [pubkey, "instructions"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            set_instructions(&config, agents[0], &body).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            set_instructions(config, agents[0], body).await
         }
         (&Method::GET, [pubkey, "settings"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            Ok(reply(StatusCode::OK, &Settings::of(&config, agents[0])?))
+            let agents = with_pubkey(config, &here, pubkey)?;
+            Ok(reply(StatusCode::OK, &Settings::of(config, agents[0])?))
         }
         (&Method::POST, [pubkey, "settings"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
-            set_settings(&config, &agents, &body).await
+            let agents = with_pubkey(config, &here, pubkey)?;
+            set_settings(config, &agents, body).await
         }
         (&Method::GET, [pubkey, "log"]) => {
-            let agents = with_pubkey(&config, &here, pubkey)?;
+            let agents = with_pubkey(config, &here, pubkey)?;
             log(agents[0], &target).await
         }
         _ => Err(Refusal::new(StatusCode::NOT_FOUND, "no such route")),
@@ -262,7 +320,7 @@ async fn respond(
 
 /// The owner signed this exact request (NIP-98) in the last minute.
 fn signed_by_owner(
-    config: &Config,
+    owner: &str,
     host: &str,
     method: &Method,
     target: &str,
@@ -280,10 +338,10 @@ fn signed_by_owner(
     let body = (*method == Method::POST).then_some(body);
     let signer = verify_auth_header(authorization, &url, http_method, Timestamp::now(), body)
         .map_err(|e| unauthorized(format!("signature: {e}")))?;
-    if signer.to_hex() != config.owner.to_lowercase() {
+    if signer.to_hex() != owner {
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
-            "only the agents' owner may manage them",
+            "Only the community's owner may do this",
         ));
     }
     Ok(())

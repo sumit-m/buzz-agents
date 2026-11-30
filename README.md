@@ -38,6 +38,17 @@ host. An agent that should reach more runs outside Buzz.
   restarts agents through polkit and reads their journals (group
   `systemd-journal`) for the agent's Runtime tab. An attested agent carries
   it as `BUZZ_AUTH_TAG` and in its profile.
+- **The owner's Dashboard** (buzz-web's dashboard plugin): a root timer,
+  `buzz-admin-collect.timer`, runs `buzz-agents collect` every minute into
+  `/run/buzz-admin/stats.json` (the machine, the relay database through a
+  read-only role `buzz_dashboard`, disk use, backups), and the API
+  answers `/server-admin/` from it. The community's owner is the relay
+  database's (`relay_members` role `owner`), for these routes and the
+  agents' alike; agents.toml's `owner` counts only while the collector has
+  nothing fresh. Downloads and restores run as root in
+  `buzz-admin-job.service`, which the API starts. The nightly backup is a
+  system timer, `buzz-backup.timer`, as the admin user; the dashboard's
+  switch skips it while `/var/lib/buzz-admin/backups-off` is there.
 - **Activity:** each agent streams its session (tool calls, thinking,
   replies) to the owner over the relay, encrypted to them
   (`BUZZ_ACP_RELAY_OBSERVER`, on by default; `env` can set it to `false`).
@@ -54,7 +65,10 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/updated` | admins | when `install.sh` last replaced what each agent runs |
 | `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.removed` for an agent deleted in the web app |
 | `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env`. Also its settings from the web app (`<agent>.settings.json`): who can send instructions, conversation context, parallel turns and effort, which `run` passes over `env` and `effort` |
-| `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`) |
+| `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`, `/server-admin/*`) |
+| `/run/buzz-admin/` | root:buzz-agents-api `0750` | the dashboard's metrics (`stats.json`), a job's progress (`job-status.json`) and a download's pipe |
+| `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`) and the job the API asked for (`job.json`) |
+| `/var/cache/buzz-admin/` | root `0700` | the collector's own state (CPU samples, slower figures) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state, skills and sign-ins; mage's and imagine's binary with their files in `mage/`, `imagine/`; grok in `.grok/` |
 
 Agents' files are group-readable and writable (`UMask=0007`), so admins can
@@ -183,5 +197,6 @@ The API, for reference (`/server-agents/agents`, Host = the community):
 `<pubkey>/restart`, `<pubkey>/instructions {instructions}` (keeps them and
 restarts the agent if it runs); `GET <pubkey>/instructions`, `GET
 <pubkey>/runtime` (unit state and setup), `<pubkey>/log?lines=N` (journal
-tail, at most 1000). Cancelling a turn isn't here: the web app sends
+tail, at most 1000). The dashboard's routes are listed in
+`src/dashboard/api.rs`. Cancelling a turn isn't here: the web app sends
 buzz-acp an owner-signed `cancel_turn` observer frame over the relay.

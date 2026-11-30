@@ -22,7 +22,7 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
    cd systemd/user
    install -m 644 buzz-*.service buzz-*.timer ~/.config/systemd/user/
    systemctl --user daemon-reload
-   systemctl --user enable --now buzz-backup.timer buzz-cleanup.timer \
+   systemctl --user enable --now buzz-cleanup.timer \
      buzz-health.timer buzz-health-report.timer
    ```
 6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
@@ -63,7 +63,7 @@ binaries to `~/src` there), `image` (the relay image, `docker save | load`),
 `env` (the server `.env`, secrets made on the VPS, only if missing),
 `stack` (`up.sh`, then waits for Let's Encrypt), `agents` (keys, install,
 Claude tokens and mage's config.ini, members, start), `repofiles`, `timers`
-(backup and cleanup, with linger), `backups` (the restic repository and its
+(cleanup, with linger), `backups` (the restic repository and its
 password; copy the password into a password manager). Grok and imagine sign in by hand after.
 
 To ship changes to a running server, build them here first (the web client
@@ -89,7 +89,7 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `up.sh <compose args>` | `docker compose` with the relay stack, the web client's Caddy and [compose.server.yml](compose.server.yml) (fork image, media GC on, container logs capped at 5 × 10 MB) |
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh` | Builds the image, switches `BUZZ_IMAGE` and the stack to it, then prunes dangling images and week-old build cache (never volumes) |
-| `backup.sh [--init]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30. `--init` makes the repository and its password, once |
+| `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
 | `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) and starts the stack again |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |

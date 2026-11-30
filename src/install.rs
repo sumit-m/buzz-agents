@@ -126,12 +126,34 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         Path::new(POLKIT_RULE),
         &units::polkit_rule(&[API_USER.to_string()]),
     )?;
+    // The owner's dashboard and the nightly backup need the admin user,
+    // who owns the server checkout and the backups.
+    directory(Path::new(crate::dashboard::STATE_DIR), api, Gid::from_raw(0), 0o755)?;
+    let mut timers = Vec::new();
+    match &admin {
+        Some(admin) => {
+            let home = User::from_name(admin)?
+                .with_context(|| format!("no user {admin}"))?
+                .dir;
+            for (name, text) in units::dashboard_units(installed_config, admin)
+                .into_iter()
+                .chain(units::backup_units(admin, &home))
+            {
+                write(&unit_dir.join(name), &text)?;
+            }
+            timers = vec!["buzz-admin-collect.timer", "buzz-backup.timer"];
+        }
+        None => println!("no admin user (--admin): the dashboard and the backup timer are left out"),
+    }
 
     run("systemctl", &["daemon-reload"])?;
     let mut enable = vec!["enable", TARGET];
     enable.extend(wanted.iter().map(String::as_str));
     run("systemctl", &enable)?;
     run("systemctl", &["enable", "--now", API_SOCKET])?;
+    for timer in timers {
+        run("systemctl", &["enable", "--now", timer])?;
+    }
     // A running API keeps the old binary and units until restarted.
     run("systemctl", &["try-restart", API_UNIT])?;
     println!(
