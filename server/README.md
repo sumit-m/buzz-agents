@@ -118,8 +118,7 @@ mounts run in the `buzz-backup:1` image ([backup.Dockerfile](backup.Dockerfile))
 built on first use; restic there may read every file, so the stack's volumes
 and Folders are read without sudo, and the repository stays the admin
 user's. `restic mount` needs the host's restic (`restic -r <repository>
---password-file <password> mount <dir>`). Older `BACKUP_DIR/<time>/` sets
-from before restic restore with `restore.sh` from git history (`4ffd036`).
+--password-file <password> mount <dir>`).
 
 `BACKUP_DIR` is made mode 700, and wherever it points must be private. Redis is not backed up (presence, rate limits,
 caches), nor are agent workspaces (clones).
