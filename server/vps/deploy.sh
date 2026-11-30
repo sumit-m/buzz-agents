@@ -314,9 +314,20 @@ step_repofiles() {
 # binaries changed. Repository server: rebuilt and replaced (idle-started,
 # so the next request runs it). Keys, sign-ins, .env secrets and
 # agents.toml stay as they are.
+# Caddy mounts the Caddyfile as one file: sync replaces it, so the container
+# keeps the old one, and a reload reads that. Recreate Caddy when they differ.
+caddy_current() {
+  remote 'cd ~/src/buzz-agents
+    if ! server/up.sh exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - ~/src/buzz-web/deploy/Caddyfile; then
+      echo "deploy: Caddy (its Caddyfile changed)"
+      server/up.sh up -d --force-recreate --wait caddy 2>&1 | tail -1
+    fi'
+}
+
 step_update() {
   step_check
   step_sync
+  caddy_current
   local running
   running="$(remote "grep -m1 '^BUZZ_IMAGE=' ~/.config/buzz-server/.env | cut -d= -f2")"
   if [[ "$running" == "$image" ]]; then
@@ -370,7 +381,7 @@ step_dashboard() {
     systemctl --user daemon-reload
     systemctl list-timers buzz-backup.timer buzz-admin-collect.timer --no-pager | head -3'
   log "dashboard: Caddy (/server-admin/)"
-  remote 'cd ~/src/buzz-agents && server/up.sh exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>&1 | tail -1'
+  caddy_current
   log "dashboard: first collection"
   remote 'sudo systemctl start buzz-admin-collect.service && sudo test -s /run/buzz-admin/stats.json && echo "stats written"'
 }
