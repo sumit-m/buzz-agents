@@ -25,6 +25,12 @@
 #   update    (not in the default) a running server to this machine's builds:
 #             sync, the relay image when it changed, agents whose binaries
 #             changed, the repository server
+#   folders   (not in the default; once, after `update`, on a server deployed
+#             before Folders) the Folders setup: buzz-agents install (group
+#             buzz-folders, the agents' unit), the repository server's
+#             system install (its user, /srv/buzz-folders, the Folders list),
+#             the relay's membership check, then every agent restarts. A
+#             first deploy gets this from `agents` and `repofiles`.
 #
 # Grok and imagine sign in by hand on the VPS afterwards (README: Grok; and
 # `imagine login --no-browser`); copies of their refreshing sign-ins would
@@ -324,6 +330,17 @@ step_update() {
   remote '/opt/buzz-agents/bin/buzz-agents status'
 }
 
+step_folders() {
+  log "folders: buzz-agents install"
+  remote 'sudo ~/src/buzz-agents/target/release/buzz-agents --config /etc/buzz-agents/agents.toml install' | tail -3
+  # After install: the repository server's Folders setup needs the group.
+  step_repofiles
+  log "folders: relay (membership check, compose.server.yml)"
+  remote 'cd ~/src/buzz-agents && server/up.sh up -d --wait 2>&1 | tail -3'
+  log "folders: agents restart"
+  remote '/opt/buzz-agents/bin/buzz-agents restart --all 2>&1 | tail -3; /opt/buzz-agents/bin/buzz-agents status'
+}
+
 step_timers() {
   log "timers"
   remote 'sudo loginctl enable-linger "$USER"
@@ -337,7 +354,7 @@ step_timers() {
 
 for step in "${steps[@]}"; do
   case "$step" in
-    check | sync | image | env | stack | agents | repofiles | timers | update) "step_$step" ;;
+    check | sync | image | env | stack | agents | repofiles | timers | update | folders) "step_$step" ;;
     *) echo "deploy: unknown step $step" >&2; exit 1 ;;
   esac
 done
