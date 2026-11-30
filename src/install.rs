@@ -18,6 +18,7 @@ use anyhow::{bail, Context, Result};
 use nix::unistd::{chown, Gid, Group, Uid, User};
 
 use crate::config::{Config, Harness};
+use crate::folders;
 use crate::units::{
     self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, TARGET, UNIT_DIR,
 };
@@ -34,6 +35,12 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         println!("{admin} is in {ADMIN_GROUP} (new logins pick it up)");
     }
     let admins = Group::from_name(ADMIN_GROUP)?.context("admin group")?.gid;
+    // Folders: agents get the group from their units, admins join it to read
+    // them. The folder server (buzz-web deploy/repo-files) owns the root.
+    group(folders::GROUP)?;
+    if let Some(admin) = &admin {
+        run("usermod", &["-aG", folders::GROUP, admin])?;
+    }
 
     for dir in [
         "/opt/buzz-agents",

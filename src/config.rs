@@ -31,6 +31,10 @@ pub struct Config {
     /// as its instructions every session.
     #[serde(default = "default_instructions")]
     pub instructions: PathBuf,
+    /// The Folders list (folders.rs): each Folder's community, name, channel
+    /// and owner. The web client's folder server keeps it; buzz-acp reads it.
+    #[serde(default = "default_folders")]
+    pub folders: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(rename = "agent", default)]
@@ -127,6 +131,10 @@ fn default_auth() -> PathBuf {
 
 fn default_instructions() -> PathBuf {
     "/etc/buzz-agents/instructions".into()
+}
+
+fn default_folders() -> PathBuf {
+    "/var/lib/buzz-folders/folders.json".into()
 }
 
 const PERMISSIVE_MODES: [&str; 2] = ["auto", "bypassPermissions"];

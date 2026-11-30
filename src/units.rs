@@ -71,11 +71,16 @@ RestartMaxDelaySec=300
 TimeoutStopSec=30
 # The admin group reads and fixes what agents write; no one else does.
 UMask=0007
+# Folders (folders.rs): the group every agent shares, and their root.
+SupplementaryGroups={folders_group}
+ReadWritePaths=-{folders_root}
 {HARDENING}
 [Install]
 WantedBy={TARGET}
 ",
-        config = config_path.display()
+        config = config_path.display(),
+        folders_group = crate::folders::GROUP,
+        folders_root = crate::folders::ROOT,
     )
 }
 

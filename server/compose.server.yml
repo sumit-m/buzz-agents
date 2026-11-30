@@ -14,6 +14,9 @@ services:
       - ${BUZZ_SERVER_ENV:?}
     environment:
       BUZZ_MEDIA_GC: ${BUZZ_MEDIA_GC:-on}
+      # The folder server (buzz-web server/repo-files) asks the relay for the
+      # viewer's channel memberships with the viewer's own signed request.
+      BUZZ_MEMBERSHIP_SNAPSHOT_ENABLED: "true"
     logging: *logging
   postgres:
     logging: *logging

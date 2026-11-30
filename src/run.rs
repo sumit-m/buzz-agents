@@ -119,6 +119,9 @@ fn command(
         .env("RUST_LOG", "buzz_acp=info,pool::prompt=info")
         .env("PATH", &path)
         .env("BUZZ_RELAY_URL", config.relay_for(agent))
+        // buzz-acp lists the turn's channel's Folders (folders.rs).
+        .env("BUZZ_FOLDERS", &config.folders)
+        .env("BUZZ_FOLDERS_ROOT", crate::folders::root())
         .env("BUZZ_ACP_AGENT_OWNER", &config.owner)
         .env("BUZZ_ACP_AGENT_COMMAND", agent_command)
         // Its name in chat: harnesses strip `@name` from prompts, and

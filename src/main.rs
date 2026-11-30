@@ -1,6 +1,7 @@
 mod api;
 mod capabilities;
 mod config;
+mod folders;
 mod install;
 mod profiles;
 mod run;
@@ -76,6 +77,18 @@ enum Cmd {
         #[arg(long)]
         admin: Option<String>,
     },
+    /// Folders: shared, unversioned directories bound to a channel.
+    Folder {
+        #[command(subcommand)]
+        command: FolderCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum FolderCmd {
+    /// List the Folders, channel first. Members make, bind and delete them
+    /// in the web app.
+    List,
 }
 
 fn config_path(cli: &Cli) -> PathBuf {
@@ -109,6 +122,13 @@ async fn main() -> Result<()> {
         Cmd::Check => check(&config),
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
+        Cmd::Folder { command } => {
+            // Channel names come from the relay, as the agents see it.
+            trust_config_roots(&config);
+            match command {
+                FolderCmd::List => folders::list(&config, &config.folders).await,
+            }
+        }
         Cmd::Status { json } => {
             let statuses = units::status(&config).await?;
             if json {
