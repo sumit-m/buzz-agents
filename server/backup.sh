@@ -39,15 +39,27 @@ config_dir="$(dirname "$env_file")"
 
 init() {
   umask 077
+  if [[ -f "$repo/config" ]]; then
+    # A repository kept from before (a reinstalled server keeps its backup
+    # disk) opens only with its own password: never make a new one for it.
+    [[ -s "$password" ]] || {
+      echo "$repo is a restic repository already, but $password is missing:" \
+        "put its password there, or move the repository aside to start anew" >&2
+      return 1
+    }
+    restic_run -- cat config > /dev/null 2>&1 || {
+      echo "$password doesn't open $repo: put the repository's own password there," \
+        "or move the repository aside to start anew" >&2
+      return 1
+    }
+    echo "repository $repo is already there"
+    return
+  fi
   if [[ ! -s "$password" ]]; then
     head -c 32 /dev/urandom | base64 > "$password"
     echo "made $password: keep a copy in a password manager; without it no backup can be read"
   fi
   chmod 600 "$password"
-  if [[ -f "$repo/config" ]]; then
-    echo "repository $repo is already there"
-    return
-  fi
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR"
   mkdir -m 700 "$repo"
