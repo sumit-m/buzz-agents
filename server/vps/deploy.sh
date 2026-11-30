@@ -45,8 +45,12 @@
 # `imagine login --no-browser`); copies of their refreshing sign-ins would
 # invalidate the dev stack's.
 #
-#   OWNER_PUBKEY  the community owner, your hex key (default: the VPS's
-#                 RELAY_OWNER_PUBKEY; a new server needs it). To change owner
+#   OWNER_PUBKEY  the community owner's npub or hex key (default: the VPS's
+#                 RELAY_OWNER_PUBKEY; a new server needs it). A new owner
+#                 makes their key on the VPS (bootstrap installs nak; nothing
+#                 is saved, and the secret never reaches a command line):
+#                   sk=$(nak key generate); nak encode nsec "$sk"; nak key public "$sk" | nak encode npub; unset sk
+#                 keeps the nsec, and gives the npub. To change owner
 #                 later: buzz-web deploy/community.mjs transfer, then set it in
 #                 the VPS .env and agents.toml (RELAY_OWNER_PUBKEY,
 #                 RELAY_OPERATOR_PUBKEYS, owner) and restart.
@@ -70,11 +74,20 @@ remote() { ssh -o BatchMode=yes "$target" "$@"; }
 # The owner: OWNER_PUBKEY, else the VPS's own. Never the dev stack's: its
 # owner is a test key, and a new community would be its.
 owner="${OWNER_PUBKEY:-$(remote "grep -m1 '^RELAY_OWNER_PUBKEY=' ~/.config/buzz-server/.env 2>/dev/null | cut -d= -f2" || true)}"
+# An npub (what the app shows) becomes hex (what the relay and agents.toml keep).
+if [[ "$owner" == npub1* ]]; then
+  owner="$(cd "$src/buzz-web" && bin/node -e '
+    const { nip19 } = require("nostr-tools");
+    const decoded = nip19.decode(process.argv[1]);
+    if (decoded.type !== "npub") process.exit(1);
+    console.log(decoded.data);' "$owner" 2> /dev/null)" || owner=""
+fi
 [[ "$owner" =~ ^[0-9a-f]{64}$ ]] || {
-  echo "deploy: set OWNER_PUBKEY to the owner's hex key (a new server has none)" >&2
+  echo "deploy: set OWNER_PUBKEY to the owner's npub or hex key (a new server has none)" >&2
   exit 1
 }
 if [[ -n "${OWNER_PUBKEY:-}" ]]; then
+  # Compared as hex, whichever way it was given.
   running="$(remote "grep -m1 '^RELAY_OWNER_PUBKEY=' ~/.config/buzz-server/.env 2>/dev/null | cut -d= -f2" || true)"
   [[ -z "$running" || "$running" == "$owner" ]] || {
     echo "deploy: OWNER_PUBKEY differs from the server's owner (${running:0:8}…); change it with a transfer: see OWNER_PUBKEY at the top of deploy.sh" >&2

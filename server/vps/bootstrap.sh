@@ -17,7 +17,7 @@
 # covers ports Docker publishes past ufw); unattended security updates that
 # reboot at 04:30 UTC when needed, after the 03:30 backup; Docker with
 # Compose and Buildx from Ubuntu's archive; git, curl, jq, rsync, restic and
-# build tools; 4 GB of swap; the journald cap; UTC; and an empty second
+# build tools; nak (Nostr keys from the terminal, pinned); 4 GB of swap; the journald cap; UTC; and an empty second
 # disk, if one is attached, as /mnt/backup (formatted only when empty).
 set -euo pipefail
 
@@ -109,6 +109,21 @@ apt_get -q -y install --no-install-recommends \
   ca-certificates curl git jq rsync restic build-essential pkg-config \
   ufw fail2ban python3-systemd unattended-upgrades \
   docker.io docker-compose-v2 docker-buildx
+
+log "nak"
+# nak (github.com/fiatjaf/nak): the community's first owner makes their key
+# here with `nak key generate`, and gives deploy.sh its npub. The nodb build
+# keeps no local stores, so nothing of a key is written anywhere.
+nak_version=v0.22.3
+nak_sha256=a0d2b7be59572cddeb63f216fd5b0d4b63f73b4a0ae2216114ffc35a3e6c4b2b
+if ! /usr/local/bin/nak --version 2>/dev/null | grep -qxF "nak version $nak_version"; then
+  nak_tmp="$(mktemp)"
+  curl -fsSL --retry 3 -o "$nak_tmp" \
+    "https://github.com/fiatjaf/nak/releases/download/$nak_version/nak-nodb-$nak_version-linux-amd64"
+  echo "$nak_sha256  $nak_tmp" | sha256sum -c --quiet -
+  install -m 755 "$nak_tmp" /usr/local/bin/nak
+  rm -f "$nak_tmp"
+fi
 
 log "time zone and journal"
 timedatectl set-timezone UTC

@@ -36,7 +36,7 @@ VPS needs before the steps above: your user (sudo, docker, SSH key); SSH by
 key only, no root; fail2ban; `ufw` for 22, 80 and 443; unattended security
 updates rebooting at 04:30 UTC (after the 03:30 backup); Docker with Compose
 and Buildx from Ubuntu's archive; git, curl, jq, rsync, restic and build
-tools; 4 GB of swap; the journald cap; UTC; and an empty second disk as
+tools; nak (pinned; a new owner makes their key with it, see below); 4 GB of swap; the journald cap; UTC; and an empty second disk as
 `/mnt/backup` (the `BACKUP_DIR` in [env.example](env.example)). No secrets,
 domain or code: those come from WSL afterwards. Safe to run again.
 
@@ -52,11 +52,23 @@ domain or code: those come from WSL afterwards. Safe to run again.
   alone. It formats only an empty disk (or remounts ours), moves any backups
   already in `/mnt/backup` onto it, and mounts it there.
 
-Then, from WSL with the key unlocked (`ssh-add`), deploy a fresh community:
+Then, from WSL with the key unlocked (`ssh-add`), deploy a fresh community
+owned by your key (`OWNER_PUBKEY`, npub or hex):
 
 ```sh
-server/vps/deploy.sh upn@<ip> <domain> [step...]
+OWNER_PUBKEY=npub1… server/vps/deploy.sh upn@<ip> <domain> [step...]
 ```
+
+A new owner makes their key on the VPS first, with nothing saved and the
+secret never on a command line; keep the nsec in a password manager and
+give the npub to the deploy:
+
+```sh
+sk=$(nak key generate); nak encode nsec "$sk"; nak key public "$sk" | nak encode npub; unset sk
+```
+
+After the deploy, open the site, Welcome → I already have a key, and paste
+the nsec.
 
 Steps, safe to rerun: `check` (SSH, DNS, builds), `sync` (checkouts and
 binaries to `~/src` there), `image` (the relay image, `docker save | load`),
