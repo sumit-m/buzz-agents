@@ -1,27 +1,53 @@
 #!/usr/bin/env bash
-# Backs up the Buzz server into BACKUP_DIR/<UTC time>/:
-#   postgres.dump      pg_dump of the relay database (custom format)
-#   minio.tar.gz       relay media (the MinIO volume)
-#   git.tar.gz         relay git data
-#   caddy.tar.gz       Caddy's certificates and its local authority
-#   config.tar.gz      ~/.config/buzz-server: the relay .env
-#   agents.tar.gz      /etc/buzz-agents: the agents' config and Nostr keys
-#                      (harness sign-ins in their homes are redone)
-#   SHA256SUMS, manifest.txt
+# Backs up the Buzz server into one restic repository (restic.sh: where it
+# is, its password), one snapshot a run, tagged `nightly`:
+#   /staging/postgres.dump   pg_dump of the relay database (custom format,
+#                            uncompressed so restic can deduplicate it)
+#   /staging/manifest.txt    relay image and checkouts
+#   /volumes/minio           relay media (the MinIO volume)
+#   /volumes/git             relay git data
+#   /volumes/caddy           Caddy's certificates and its local authority
+#   ~/.config/buzz-server    the relay .env (and the restic password)
+#   /etc/buzz-agents         the agents' config and Nostr keys (harness
+#                            sign-ins in their homes are redone)
+#   /srv/buzz-folders        Folders; each *.db, *.sqlite, *.sqlite3 in them
+#                            as /staging/sqlite/srv/buzz-folders/<path>,
+#                            copied with sqlite3 .backup, the live file left out
+#   /var/lib/buzz-folders    the Folders list
 # Redis is left out: it holds only presence, rate limits and caches.
 # Agent homes are left out: their workspaces are clones that can be made again.
 #
-# Keeps the newest 7 sets plus the newest set of each of the 4 weeks before.
-# The folder holds keys and tokens, so it is created mode 700.
+# Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; frees the space
+# of dropped ones on Sundays and checks the repository on the 1st.
 #
-#   BACKUP_DIR=/mnt/d/buzz-backups server/backup.sh
+#   server/backup.sh          a snapshot
+#   server/backup.sh --init   the password and the repository, once
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=restic.sh
+. "$here/restic.sh"
 up="$here/up.sh"
-env_file="${BUZZ_SERVER_ENV:-$HOME/.config/buzz-server/.env}"
-BACKUP_DIR="${BACKUP_DIR:-$HOME/.local/share/buzz-backups}"
 project=buzz-prod
-tool_image=postgres:17-alpine   # already pulled for the stack; has tar and gzip
+folders=/srv/buzz-folders
+folder_list=/var/lib/buzz-folders
+config_dir="$(dirname "$env_file")"
+
+init() {
+  umask 077
+  if [[ ! -s "$password" ]]; then
+    head -c 32 /dev/urandom | base64 > "$password"
+    echo "made $password: keep a copy in a password manager; without it no backup can be read"
+  fi
+  chmod 600 "$password"
+  if [[ -f "$repo/config" ]]; then
+    echo "repository $repo is already there"
+    return
+  fi
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  mkdir -m 700 "$repo"
+  restic_run -- init
+}
 
 # The stack's named volume; never let `docker run -v` make an empty one.
 stack_volume() {
@@ -33,68 +59,80 @@ stack_volume() {
   echo "$volume"
 }
 
-set -a
-# shellcheck disable=SC1090
-. "$env_file"
-set +a
+if [[ "${1:-}" == --init ]]; then
+  init
+  exit
+fi
+[[ -f "$repo/config" ]] || {
+  echo "no restic repository at $repo; run server/backup.sh --init once" >&2
+  exit 1
+}
 
 umask 077
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-out="$BACKUP_DIR/$stamp"
-partial="$out.partial"
-mkdir "$partial"
-trap 'rm -rf "$partial"' ERR
+staging="$BACKUP_DIR/staging"
+rm -rf "$staging"
+mkdir -m 700 "$staging"
+trap 'rm -rf "$staging"' EXIT
 
 echo "postgres"
-"$up" exec -T postgres pg_dump -U "${POSTGRES_USER:-buzz}" -d "${POSTGRES_DB:-buzz}" -Fc \
-  > "$partial/postgres.dump"
-"$up" exec -T postgres pg_restore --list < "$partial/postgres.dump" > /dev/null
-
-for name in minio git caddy; do
-  volume="$(stack_volume "$name")"
-  echo "$name"
-  docker run --rm --entrypoint sh \
-    -v "$volume:/volume:ro" -v "$partial:/out" "$tool_image" \
-    -c "tar -C /volume -czf /out/$name.tar.gz . && chown $(id -u):$(id -g) /out/$name.tar.gz && chmod 600 /out/$name.tar.gz"
-done
-
-echo "config"
-tar -C "$HOME" -czf "$partial/config.tar.gz" .config/buzz-server
-# The agents' config and Nostr keys (harness sign-ins in their homes are
-# signed in again after a restore).
-tar -C / -czf "$partial/agents.tar.gz" etc/buzz-agents
-chmod 600 "$partial/config.tar.gz" "$partial/agents.tar.gz"
+"$up" exec -T postgres pg_dump -U "${POSTGRES_USER:-buzz}" -d "${POSTGRES_DB:-buzz}" -Fc -Z0 \
+  > "$staging/postgres.dump"
+"$up" exec -T postgres pg_restore --list < "$staging/postgres.dump" > /dev/null
 
 {
-  echo "created $stamp"
   echo "image ${BUZZ_IMAGE:-}"
-  for repo in "${BUZZ_SRC:-$HOME/src/buzz}" "${BUZZ_WEB:-$HOME/src/buzz-web}"; do
-    echo "$(basename "$repo") $(git -C "$repo" rev-parse --short=10 HEAD 2>/dev/null || echo '?')"
+  for checkout in "${BUZZ_SRC:-$HOME/src/buzz}" "${BUZZ_WEB:-$HOME/src/buzz-web}"; do
+    echo "$(basename "$checkout") $(git -C "$checkout" rev-parse --short=10 HEAD 2>/dev/null || echo '?')"
   done
-} > "$partial/manifest.txt"
-(cd "$partial" && sha256sum -- *.dump *.tar.gz manifest.txt > SHA256SUMS)
-mv "$partial" "$out"
-trap - ERR
-du -sh "$out"
+} > "$staging/manifest.txt"
 
-# Retention: newest 7, then the newest of each earlier ISO week, 4 weeks.
-mapfile -t sets < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*T*Z' -printf '%f\n' | sort -r)
-keep=() weeks=()
-for i in "${!sets[@]}"; do
-  set_name="${sets[$i]}"
-  if ((i < 7)); then keep+=("$set_name"); continue; fi
-  day="${set_name:0:8}"
-  week="$(date -u -d "$day" +%G-%V)"
-  if [[ " ${weeks[*]} " != *" $week "* ]] && ((${#weeks[@]} < 4)); then
-    weeks+=("$week")
-    keep+=("$set_name")
-  fi
+mounts=(-v "$staging:/staging:ro")
+paths=(/staging)
+for name in minio git caddy; do
+  mounts+=(-v "$(stack_volume "$name"):/volumes/$name:ro")
+  paths+=("/volumes/$name")
 done
-for set_name in "${sets[@]}"; do
-  if [[ " ${keep[*]} " != *" $set_name "* ]]; then
-    echo "removing old set $set_name"
-    rm -rf -- "${BACKUP_DIR:?}/$set_name"
-  fi
+for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list"; do
+  [[ -d "$dir" ]] || continue
+  mounts+=(-v "$dir:$dir:ro")
+  paths+=("$dir")
 done
+
+if [[ -d "$folders" ]]; then
+  echo "folders: databases"
+  restic_image
+  # As root, so sqlite can read a database in WAL mode (it may make the
+  # -shm file, with the database's owner). Each copy keeps its database's
+  # owner and mode; the folders holding them are the admin user's, who
+  # removes them. A file that isn't a database is copied as it is.
+  docker run --rm -v "$folders:$folders" -v "$staging:/staging" \
+    -e owner="$(id -u):$(id -g)" -e folders="$folders" "$restic_image" sh -euc '
+      find "$folders" -type f \( -iname "*.db" -o -iname "*.sqlite" -o -iname "*.sqlite3" \) |
+        while IFS= read -r db; do
+          copy="/staging/sqlite$db"
+          mkdir -p "$(dirname "$copy")"
+          sqlite3 "$db" ".backup \"$copy\"" 2> /dev/null || cp -p "$db" "$copy"
+          chown "$(stat -c %u:%g "$db")" "$copy"
+          chmod "$(stat -c %a "$db")" "$copy"
+        done
+      [ ! -d /staging/sqlite ] || find /staging/sqlite -type d -exec chown "$owner" {} +'
+fi
+
+echo "restic backup"
+restic_run "${mounts[@]}" -- backup --tag nightly \
+  --iexclude "$folders/**/*.db" --iexclude "$folders/**/*.sqlite" --iexclude "$folders/**/*.sqlite3" \
+  --iexclude "$folders/**/*.db-*" --iexclude "$folders/**/*.sqlite-*" --iexclude "$folders/**/*.sqlite3-*" \
+  --exclude "$folders/**/.buzz-upload-*" --exclude "$folders/**/.upload-*.tmp" \
+  --exclude "$folder_list/*.tmp" \
+  "${paths[@]}"
+
+echo "restic forget"
+forget=(forget --tag nightly --group-by host,tags
+  --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --keep-yearly 3)
+[[ "$(date -u +%u)" == 7 ]] && forget+=(--prune)
+restic_run -- "${forget[@]}" | tail -3
+if [[ "$(date -u +%d)" == 01 ]]; then
+  echo "restic check"
+  restic_run -- check
+fi
+du -sh "$repo"

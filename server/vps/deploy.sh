@@ -22,6 +22,9 @@
 #             config.ini, membership in the community, then the agents start
 #   repofiles the repository server (deploy/repo-files), prebuilt here
 #   timers    backup and cleanup timers for the admin user, with linger
+#   backups   the restic repository for backup.sh and its password
+#             (BACKUP_DIR/restic, restic-password beside the server .env);
+#             once, then copy the password into a password manager
 #   update    (not in the default) a running server to this machine's builds:
 #             sync, the relay image when it changed, agents whose binaries
 #             changed, the repository server
@@ -48,7 +51,7 @@ target="${1:?usage: deploy.sh <user@host> <domain> [step...]}"
 domain="${2:?usage: deploy.sh <user@host> <domain> [step...]}"
 shift 2
 steps=("$@")
-((${#steps[@]})) || steps=(check sync image env stack agents repofiles timers)
+((${#steps[@]})) || steps=(check sync image env stack agents repofiles timers backups)
 
 src="${SRC:-$HOME/src}"
 dev_env="${BUZZ_SERVER_ENV:-$HOME/.config/buzz-server/.env}"
@@ -352,9 +355,14 @@ step_timers() {
   log "health timers need HEALTH_CHANNEL in the server .env first (server/README)"
 }
 
+step_backups() {
+  log "backups"
+  remote '~/src/buzz-agents/server/backup.sh --init'
+}
+
 for step in "${steps[@]}"; do
   case "$step" in
-    check | sync | image | env | stack | agents | repofiles | timers | update | folders) "step_$step" ;;
+    check | sync | image | env | stack | agents | repofiles | timers | backups | update | folders) "step_$step" ;;
     *) echo "deploy: unknown step $step" >&2; exit 1 ;;
   esac
 done

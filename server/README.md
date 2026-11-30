@@ -26,6 +26,8 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
      buzz-health.timer buzz-health-report.timer
    ```
 6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
+7. The backup repository, once: `server/backup.sh --init`, then copy
+   `~/.config/buzz-server/restic-password` into a password manager.
 
 ## A new VPS
 
@@ -61,7 +63,8 @@ binaries to `~/src` there), `image` (the relay image, `docker save | load`),
 `env` (the server `.env`, secrets made on the VPS, only if missing),
 `stack` (`up.sh`, then waits for Let's Encrypt), `agents` (keys, install,
 Claude tokens and mage's config.ini, members, start), `repofiles`, `timers`
-(backup and cleanup, with linger). Grok and imagine sign in by hand after.
+(backup and cleanup, with linger), `backups` (the restic repository and its
+password; copy the password into a password manager). Grok and imagine sign in by hand after.
 
 To ship changes to a running server, build them here first (the web client
 with buzz-web `deploy/update.sh --no-pull`, the relay with
@@ -86,13 +89,27 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `up.sh <compose args>` | `docker compose` with the relay stack, the web client's Caddy and [compose.server.yml](compose.server.yml) (fork image, media GC on, container logs capped at 5 × 10 MB) |
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh` | Builds the image, switches `BUZZ_IMAGE` and the stack to it, then prunes dangling images and week-old build cache (never volumes) |
-| `backup.sh` | Postgres dump, MinIO, git data, Caddy's certificates, the server config, and the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone) into `BACKUP_DIR/<time>/`, checksummed. Keeps 7 daily and 4 weekly sets. Daily at 03:30 |
-| `restore.sh <set> --yes [--config]` | Replaces the stack's data with a backup set and starts it again |
+| `backup.sh [--init]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30. `--init` makes the repository and its password, once |
+| `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) and starts the stack again |
+| `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh [--report]` | Every 15 minutes: relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). Posts to `HEALTH_CHANNEL` as the status bot when the findings change. `--report`: weekly sizes, Mondays |
 
-Backups hold keys and tokens: `BACKUP_DIR` is made mode 700, and wherever it
-points must be private. Redis is not backed up (presence, rate limits,
+Backups are one [restic](https://restic.net) repository, `BACKUP_DIR/restic`,
+encrypted with the password in `~/.config/buzz-server/restic-password`.
+Without that password no backup can be read, and the copy inside the
+backups can't help: keep one in a password manager. restic stores each chunk
+once, so a night costs only what changed. A deleted file or message stays
+restorable until the last snapshot holding it is dropped (about a year;
+3 more years for what was there on 31 December). restic, sqlite3 and their
+mounts run in the `buzz-backup:1` image ([backup.Dockerfile](backup.Dockerfile)),
+built on first use; restic there may read every file, so the stack's volumes
+and Folders are read without sudo, and the repository stays the admin
+user's. `restic mount` needs the host's restic (`restic -r <repository>
+--password-file <password> mount <dir>`). Older `BACKUP_DIR/<time>/` sets
+from before restic restore with `restore.sh` from git history (`4ffd036`).
+
+`BACKUP_DIR` is made mode 700, and wherever it points must be private. Redis is not backed up (presence, rate limits,
 caches), nor are agent workspaces (clones).
 
 Alerts go through the relay itself, so a problem that takes the relay or
