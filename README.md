@@ -121,7 +121,7 @@ Start from [agents.example.toml](agents.example.toml), installed as
      the home of each agent that uses it.
    - Codex: `sudo -u buzz-codex -H codex login`.
    - mage: its `config.ini` in `~buzz-mage/mage/`.
-   - imagine: `sudo -u buzz-imagine -H ~buzz-imagine/imagine/imagine login --no-browser`.
+   - imagine: `sudo -u buzz-imagine -H ~buzz-imagine/imagine/imagine login --no-browser --manual-paste`.
    - Grok: see below.
 4. `buzz-agents check` reads every key and sign-in and finds every command
    without starting anything.

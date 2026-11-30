@@ -31,7 +31,7 @@
 #             changed, the repository server
 #
 # Grok and imagine sign in by hand on the VPS afterwards (README: Grok; and
-# `imagine login --no-browser`); copies of their refreshing sign-ins would
+# `imagine login --no-browser --manual-paste`); copies of their refreshing sign-ins would
 # invalidate the dev stack's.
 #
 #   OWNER_PUBKEY  the community owner's npub or hex key (default: the VPS's
