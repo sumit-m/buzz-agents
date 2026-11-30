@@ -37,6 +37,15 @@ export DEBIAN_FRONTEND=noninteractive
 # An empty second disk (or ours from an earlier run) as /mnt/backup, the
 # BACKUP_DIR parent. Backups already in /mnt/backup on the main disk move
 # onto it first, so the mount doesn't hide them.
+# /mnt/backup is root's and open (755) so the admin user reaches buzz/,
+# which holds keys and tokens and so is the admin user's only (700): the
+# BACKUP_DIR of server/backup.sh. Made whether or not a disk is attached.
+backup_dirs() {
+  install -d -m 755 /mnt/backup
+  chmod 755 /mnt/backup
+  install -d -m 700 -o "$user" -g "$user" /mnt/backup/buzz
+}
+
 backup_disk() {
   log "backup disk"
   local root_disk backup="" disk fstype uuid
@@ -58,11 +67,12 @@ backup_disk() {
     else
       log "no second disk; /mnt/backup stays on the main disk"
     fi
+    backup_dirs
     return
   fi
   blkid "$backup" >/dev/null || mkfs.ext4 -q -L buzz-backup "$backup"
   uuid="$(blkid -s UUID -o value "$backup")"
-  install -d -m 700 /mnt/backup
+  install -d -m 755 /mnt/backup
   if [[ -n "$(ls -A /mnt/backup)" ]]; then
     log "moving the backups in /mnt/backup onto $backup"
     install -d /mnt/buzz-backup-new
@@ -76,8 +86,7 @@ backup_disk() {
     echo "UUID=$uuid /mnt/backup ext4 defaults,nofail 0 2" >>/etc/fstab
   systemctl daemon-reload
   mountpoint -q /mnt/backup || mount /mnt/backup
-  chmod 700 /mnt/backup
-  install -d -m 700 -o "$user" -g "$user" /mnt/backup/buzz
+  backup_dirs
   log "backup disk $backup at /mnt/backup"
 }
 
