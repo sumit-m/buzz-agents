@@ -7,8 +7,9 @@
 #                             (BUZZ_DOMAIN, OWNER_NPUB; the recipe writes it).
 #                             buzz-setup.service runs it from first boot;
 #                             run it again to resume after a failure.
-#   buzz-server update        each repository's latest release, restarting
-#                             only what changed
+#   buzz-server update [--now]  each repository's latest release, restarting
+#                             only what changed; waits for builds still
+#                             running (--now: takes what's released)
 #   buzz-server sign-in [--new-token] <agent>  signs the agent in and starts
 #                             it (an agent stays down until then). Claude
 #                             agents share one token (`claude setup-token`):
@@ -59,16 +60,58 @@ load_setup() {
   [[ "$owner" =~ ^[0-9a-f]{64}$ ]] || die "OWNER_NPUB isn't an npub"
 }
 
+# The latest release's tag, from where github.com redirects (the API allows
+# 60 unauthenticated calls an hour, and caches for a minute).
+latest_tag() {
+  curl -fsSI --retry 3 "https://github.com/$owner_repo/$1/releases/latest" |
+    awk 'tolower($1) == "location:" {n = split($2, p, "/"); print p[n]}' | tr -d '\r'
+}
+
+# The repositories whose default branch is ahead of their latest release: a
+# build still running, or one that failed. git ls-remote isn't rate-limited.
+lagging() {
+  local repo url head tag built
+  for repo in "${repos[@]}"; do
+    url="https://github.com/$owner_repo/$repo"
+    head="$(git ls-remote "$url" HEAD | cut -f1)"
+    tag="$(latest_tag "$repo")"
+    built="$(git ls-remote "$url" "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+    [[ -n "$head" && "$head" == "$built" ]] || echo "$repo"
+  done
+}
+
+# Waits until every repository's latest commit has its release, so a server
+# never mixes a new build of one with an old one of another. Up to
+# BUZZ_BUILD_WAIT minutes (45), then stops with nothing changed;
+# BUZZ_SERVER_NOW=1 (update --now) takes what's released instead.
+wait_for_builds() {
+  local waiting minutes=0 limit="${BUZZ_BUILD_WAIT:-45}" repo
+  while :; do
+    waiting="$(lagging | xargs)"
+    [[ -z "$waiting" ]] && return
+    if [[ -n "${BUZZ_SERVER_NOW:-}" ]]; then
+      log "not waiting for: $waiting (--now)"
+      return
+    fi
+    if ((minutes >= limit)); then
+      for repo in $waiting; do echo "  $repo: https://github.com/$owner_repo/$repo/actions" >&2; done
+      die "no release of the latest commit after $limit minutes for: $waiting (a failed build?); nothing changed. Take what's released: buzz-server update --now"
+    fi
+    ((minutes % 5 == 0)) && log "waiting for builds of the latest commit: $waiting"
+    sleep 60
+    minutes=$((minutes + 1))
+  done
+}
+
 # fetch: each repository's latest release into ~/src/<repo>, checked against
-# the release's SHA256SUMS. Prints the repositories that changed.
+# the release's SHA256SUMS, once no build is running. Prints the repositories
+# that changed.
 fetch() {
   local repo tag have tmp asset changed=()
+  wait_for_builds >&2
   sudo install -d -o "$USER" "$state/releases"
   for repo in "${repos[@]}"; do
-    # The latest release's tag from where github.com redirects (the API
-    # allows 60 unauthenticated calls an hour, and caches for a minute).
-    tag="$(curl -fsSI --retry 3 "https://github.com/$owner_repo/$repo/releases/latest" |
-      awk 'tolower($1) == "location:" {n = split($2, p, "/"); print p[n]}' | tr -d '\r')"
+    tag="$(latest_tag "$repo")"
     [[ "$tag" =~ ^server- ]] || die "$owner_repo/$repo has no release"
     have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
     [[ "$have" == "$tag" ]] && continue
@@ -479,11 +522,14 @@ status() {
   return 0
 }
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   setup) setup ;;
-  update) update ;;
+  update)
+    [[ "${2:-}" == --now ]] && export BUZZ_SERVER_NOW=1
+    update
+    ;;
   sign-in) shift; sign_in "$@" ;;
   status) status ;;
   help | -h | --help) usage ;;
