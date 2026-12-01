@@ -21,9 +21,10 @@ cat <<EOF
 # login message lists them.
 #   hostname        the machine's name, e.g. buzz
 #   ADMIN_USER      your user on the server, e.g. upn
-#   SSH_PUBLIC_KEY  that user's public key, e.g. ssh-ed25519 AAAA… (in quotes)
+#   SSH_PUBLIC_KEY  that user's public key, e.g. ssh-ed25519 AAAA... (in quotes)
 #   BUZZ_DOMAIN     the community's domain, e.g. buzz.example.org
-#   OWNER_NPUB      the owner's public key, npub1… (nak key generate)
+#   OWNER_NPUB      the owner's public key, npub1... (nak key generate)
+# Plain ASCII only: some providers' recipe checks refuse anything else.
 hostname:
 write_files:
   - path: /etc/buzz-server/setup.env
@@ -35,8 +36,8 @@ write_files:
       OWNER_NPUB=
   - path: /root/buzz-first-boot.sh
     permissions: "0700"
-    content: |
-$(sed 's/^/      /' "$here/first-boot.sh")
+    encoding: b64
+    content: $(base64 -w0 "$here/first-boot.sh")
 ssh_pwauth: false
 disable_root: true
 users: []
