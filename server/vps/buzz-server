@@ -9,7 +9,9 @@
 #                             run it again to resume after a failure.
 #   buzz-server update        each repository's latest release, restarting
 #                             only what changed
-#   buzz-server claude-token  an existing long-lived Claude token (from
+#   buzz-server sign-in <agent>  signs the agent in, then starts it (an
+#                             agent stays down until then); for a Claude
+#                             agent it takes a long-lived token (from
 #                             `claude setup-token`) for every Claude agent
 #   buzz-server status        setup's state and the sign-ins still to do
 #
@@ -305,15 +307,6 @@ update() {
   "$agents_bin" status
 }
 
-claude_agents() {
-  python3 - /etc/buzz-agents/agents.toml <<'EOF'
-import sys, tomllib
-for a in tomllib.load(open(sys.argv[1], "rb")).get("agent", []):
-    if a.get("harness") == "claude":
-        print(a["name"])
-EOF
-}
-
 # install.sh, showing only what changed; its own failure still fails.
 install_agents() {
   local out
@@ -328,23 +321,71 @@ install_agents() {
   rm -f "$out"
 }
 
-claude_token() {
-  local token names name
-  names="$(claude_agents)"
-  [[ -n "$names" ]] || die "no Claude agents in /etc/buzz-agents/agents.toml"
-  read -rsp "Claude token (from \`claude setup-token\`; Enter skips): " token
-  echo
-  [[ -n "$token" ]] || { log "skipped"; return; }
-  [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
-  for name in $names; do
-    printf '%s\n' "$token" | sudo sh -c "umask 077; cat > '$homes/buzz-$name/claude-token.new' &&
-      chown 'buzz-$name:buzz-agents-admin' '$homes/buzz-$name/claude-token.new' &&
-      chmod 640 '$homes/buzz-$name/claude-token.new' &&
-      mv '$homes/buzz-$name/claude-token.new' '$homes/buzz-$name/claude-token'"
-    log "claude-token for $name"
-  done
-  # shellcheck disable=SC2086
-  "$agents_bin" restart $names
+# Each agent as name<TAB>Unix user<TAB>harness<TAB>command<TAB>the first
+# sign-in file it lacks (empty when signed in), as `buzz-agents run` checks.
+agent_info() {
+  sudo python3 - /etc/buzz-agents/agents.toml "$homes" <<'EOF'
+import os, sys, tomllib
+config, homes = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
+for a in config.get("agent", []):
+    user = "buzz-" + a.get("key", a["name"] + ".key").removesuffix(".key")
+    home = os.path.join(homes, user)
+    files = list(a.get("secrets", {}).values()) + [p.removeprefix("~/") for p in a.get("requires", [])]
+    missing = next((os.path.join(home, f) for f in files if not os.path.exists(os.path.join(home, f))), "")
+    print(a["name"], user, a["harness"], a.get("command", ""), missing, sep="\t")
+EOF
+}
+
+sign_in() {
+  local wanted="${1:?usage: buzz-server sign-in <agent>}" name user harness command missing found="" token entry
+  local claude=() started
+  while IFS=$'\t' read -r name user harness command missing; do
+    [[ "$harness" == claude ]] && claude+=("$name:$user")
+    [[ "$name" == "$wanted" ]] && found="$user $harness $command"
+  done < <(agent_info)
+  [[ -n "$found" ]] || die "no agent '$wanted' in /etc/buzz-agents/agents.toml"
+  read -r user harness command <<<"$found"
+  started=("$wanted")
+  case "$harness" in
+    claude)
+      read -rsp "Claude token, for every Claude agent (from \`claude setup-token\`; Enter skips): " token
+      echo
+      [[ -n "$token" ]] || { log "skipped"; return; }
+      [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
+      started=()
+      for entry in "${claude[@]}"; do
+        name="${entry%%:*}" user="${entry#*:}"
+        printf '%s\n' "$token" | sudo sh -c "umask 077; cat > '$homes/$user/claude-token.new' &&
+          chown '$user:buzz-agents-admin' '$homes/$user/claude-token.new' &&
+          chmod 640 '$homes/$user/claude-token.new' &&
+          mv '$homes/$user/claude-token.new' '$homes/$user/claude-token'"
+        started+=("$name")
+      done
+      ;;
+    mage)
+      read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
+      echo
+      [[ -n "$token" ]] || { log "skipped"; return; }
+      # shellcheck disable=SC2016 # expanded by the inner shell
+      sudo -u "$user" -H sh -c 'cd ~/mage && ./mage login --refresh-token "$1"' _ "$token"
+      ;;
+    imagine)
+      sudo -u "$user" -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'
+      ;;
+    custom)
+      # shellcheck disable=SC2088 # the literal value agents.toml holds
+      [[ "$command" == '~/.grok/bin/grok' ]] || die "$wanted: sign it in by hand (its command: $command)"
+      sudo -u "$user" -H "$homes/$user/.grok/bin/grok" login --device-auth
+      ;;
+    *) die "$wanted: sign it in by hand (harness $harness)" ;;
+  esac
+  while IFS=$'\t' read -r name user harness command missing; do
+    if [[ " ${started[*]} " == *" $name "* && -n "$missing" ]]; then
+      die "$name: still no $missing; the sign-in didn't finish"
+    fi
+  done < <(agent_info)
+  "$agents_bin" restart "${started[@]}"
+  log "signed in and started: ${started[*]}"
 }
 
 status_line() {
@@ -362,25 +403,17 @@ status_line() {
 
 # The sign-ins still to do.
 signins() {
-  local name todo=() unsigned=()
+  local name user harness command missing todo=() claude=()
   [[ -f /etc/buzz-agents/agents.toml ]] || return 0
-  for name in $(claude_agents); do
-    sudo test -s "$homes/buzz-$name/claude-token" || unsigned+=("$name")
-  done
-  if ((${#unsigned[@]})); then
-    todo+=("  ${unsigned[*]}: buzz-server claude-token   (one token for all; none yet? make one with: $claude_cli setup-token)")
-  fi
-  if sudo test -d "$homes/buzz-grok" && ! sudo test -s "$homes/buzz-grok/.grok/auth.json"; then
-    todo+=("  grok: sudo -u buzz-grok -H $homes/buzz-grok/.grok/bin/grok login --device-auth")
-  fi
-  if sudo test -d "$homes/buzz-mage/mage" && ! sudo grep -qs '^refresh-token=.' "$homes/buzz-mage/mage/config.ini"; then
-    todo+=("  mage: sudo -u buzz-mage -H sh -c 'cd ~/mage && ./mage login --refresh-token <token>'   (mage-cli README: refresh token)")
-  fi
-  if sudo test -d "$homes/buzz-imagine/imagine" && ! sudo test -s "$homes/buzz-imagine/imagine/config.ini"; then
-    todo+=("  imagine: sudo -u buzz-imagine -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'")
+  while IFS=$'\t' read -r name user harness command missing; do
+    [[ -n "$missing" ]] || continue
+    if [[ "$harness" == claude ]]; then claude+=("$name"); else todo+=("  buzz-server sign-in $name"); fi
+  done < <(agent_info)
+  if ((${#claude[@]})); then
+    todo=("  buzz-server sign-in ${claude[0]}   (one token for ${claude[*]}; none yet? make one: $claude_cli setup-token)" "${todo[@]}")
   fi
   if ((${#todo[@]})); then
-    echo "Sign in the agents:"
+    echo "Sign in the agents (each starts once signed in):"
     printf '%s\n' "${todo[@]}"
     echo "Then turn them on in the web app: Settings > Server agents."
   else
@@ -401,7 +434,7 @@ status() {
 case "${1:-}" in
   setup) setup ;;
   update) update ;;
-  claude-token) claude_token ;;
+  sign-in) sign_in "${2:-}" ;;
   status) status ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

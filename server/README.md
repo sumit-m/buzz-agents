@@ -62,8 +62,10 @@ from a dev machine.
    members), the Grok CLI, the repository server, timers, and the restic
    repository. Log: `/var/log/buzz-setup.log`.
 4. SSH in: the login message (`buzz-server status`) lists the sign-ins left.
-   Claude: `buzz-server claude-token` takes a long-lived token from `claude
-   setup-token` (pasted, not echoed) for every Claude agent. Then turn the
+   Agents stay down until signed in; `buzz-server sign-in <agent>` signs one
+   in and starts it: Claude takes a long-lived token from `claude
+   setup-token` (pasted, not echoed) for every Claude agent at once; mage a
+   refresh token; grok and imagine run their own login. Then turn the
    agents on in the web app, Settings → Server agents, and copy the restic
    password into a password manager.
 5. Open the site, Welcome → I'm already a member, and paste the owner's nsec.

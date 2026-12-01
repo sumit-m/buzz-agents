@@ -30,6 +30,9 @@ effort = "high"                     # low | medium | high | max
 permission_mode = "auto"
 memory_max = "3G"                   # the agent and everything it runs
 secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from `claude setup-token`
+# Files a harness's own sign-in leaves in the agent's home. Without one (or a
+# `secrets` file) the agent isn't signed in: it exits cleanly and stays down.
+# requires = ["~/.grok/auth.json"]
 
 # [[agent]]
 # name = "codex"

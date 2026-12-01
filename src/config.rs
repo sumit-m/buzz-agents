@@ -111,6 +111,11 @@ pub struct Agent {
     /// login, such as the Claude token).
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
+    /// Files the harness's sign-in leaves in the agent's home (`~/`-relative),
+    /// such as grok's `~/.grok/auth.json`. Missing one, like a missing
+    /// `secrets` file, the agent isn't signed in and stays down.
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 fn default_buzz_acp() -> PathBuf {
@@ -321,6 +326,23 @@ impl Config {
     }
 
     /// A harness login kept in the agent's home.
+    /// The first sign-in file the agent lacks (a `secrets` file or a
+    /// `requires` path), if any.
+    pub fn missing_sign_in(&self, agent: &Agent) -> Option<PathBuf> {
+        let home = self.home_for(agent);
+        agent
+            .secrets
+            .values()
+            .map(|file| home.join(file))
+            .chain(
+                agent
+                    .requires
+                    .iter()
+                    .map(|path| home.join(path.strip_prefix("~/").unwrap_or(path))),
+            )
+            .find(|path| !path.exists())
+    }
+
     pub fn read_home_secret(&self, agent: &Agent, file: &str) -> Result<String> {
         plain_file_name(file)?;
         read_private(&self.home_for(agent).join(file))
@@ -501,6 +523,30 @@ pub mod tests {
             config.expand(grok, &grok.command()),
             "/var/lib/buzz-agents/buzz-grok/.grok/bin/grok"
         );
+    }
+
+    #[test]
+    fn an_agent_without_its_sign_in_files_isnt_signed_in() {
+        let homes = std::env::temp_dir().join(format!("buzz-agents-signin-{}", std::process::id()));
+        let config = parse(&format!(
+            "homes = \"{}\"\n[[agent]]\nname = \"grok\"\nharness = \"custom\"\n\
+             command = \"~/.grok/bin/grok\"\nrequires = [\"~/.grok/auth.json\"]\n\
+             secrets = {{ T = \"token\" }}",
+            homes.display()
+        ))
+        .unwrap();
+        let grok = config.agent("grok").unwrap();
+        let home = homes.join("buzz-grok");
+        assert_eq!(config.missing_sign_in(grok), Some(home.join("token")));
+        std::fs::create_dir_all(home.join(".grok")).unwrap();
+        std::fs::write(home.join("token"), "t").unwrap();
+        assert_eq!(
+            config.missing_sign_in(grok),
+            Some(home.join(".grok/auth.json"))
+        );
+        std::fs::write(home.join(".grok/auth.json"), "{}").unwrap();
+        assert_eq!(config.missing_sign_in(grok), None);
+        std::fs::remove_dir_all(&homes).unwrap();
     }
 
     #[test]

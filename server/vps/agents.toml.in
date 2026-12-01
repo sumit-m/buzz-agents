@@ -1,7 +1,8 @@
 # buzz-agents on @DOMAIN@, written by server/vps/buzz-server setup from
 # server/vps/agents.toml.in. Installed as /etc/buzz-agents/agents.toml; one
 # Unix user per key (buzz-<key>), homes in /var/lib/buzz-agents, keys made
-# on this server in /etc/buzz-agents/secrets.
+# on this server in /etc/buzz-agents/secrets. An agent stays down until it
+# is signed in (its `secrets` and `requires` files): buzz-server sign-in.
 relay = "wss://@DOMAIN@"
 owner = "@OWNER@"
 
@@ -43,6 +44,8 @@ harness = "custom"
 command = "~/.grok/bin/grok"
 model = "grok-4.7"
 memory_max = "3G"
+# Stays down until `buzz-server sign-in grok`.
+requires = ["~/.grok/auth.json"]
 env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }
 
 [[agent]]
@@ -50,9 +53,11 @@ name = "mage"
 harness = "mage"
 memory_max = "512M"
 env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
+requires = ["~/mage/config.ini"]
 
 [[agent]]
 name = "imagine"
 harness = "imagine"
 memory_max = "512M"
 env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
+requires = ["~/imagine/config.ini"]

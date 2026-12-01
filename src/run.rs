@@ -35,6 +35,15 @@ pub async fn run(config: &Config, name: &str) -> Result<i32> {
         warn!("removed in the web app; add it there again to start it");
         return Ok(0);
     }
+    if let Some(missing) = config.missing_sign_in(agent) {
+        // Also a clean exit: no retries against a login it doesn't have.
+        warn!(
+            "not signed in (no {}); `buzz-server sign-in {}` on the server signs it in and starts it",
+            missing.display(),
+            agent.name
+        );
+        return Ok(0);
+    }
     if let Some(warning) = agent.permission_warning() {
         warn!("{warning}");
     }
