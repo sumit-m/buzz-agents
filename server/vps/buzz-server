@@ -25,6 +25,8 @@ setup_env="${BUZZ_SETUP_ENV:-/etc/buzz-server/setup.env}"
 server_env="$HOME/.config/buzz-server/.env"
 homes=/var/lib/buzz-agents
 agents_bin=/opt/buzz-agents/bin/buzz-agents
+# Claude Code, as the adapter installs it (scripts/install.sh).
+claude_cli=/opt/buzz-agents/claude/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude
 # repository → release asset
 declare -A assets=(
   [buzz]=buzz-linux-x86_64.tar.gz
@@ -360,12 +362,14 @@ status_line() {
 
 # The sign-ins still to do.
 signins() {
-  local name todo=()
+  local name todo=() unsigned=()
   [[ -f /etc/buzz-agents/agents.toml ]] || return 0
   for name in $(claude_agents); do
-    sudo test -s "$homes/buzz-$name/claude-token" ||
-      todo+=("  $name: buzz-server claude-token   (or: sudo -u buzz-$name -H /opt/buzz-agents/claude/node_modules/.bin/claude setup-token, then save it as $homes/buzz-$name/claude-token)")
+    sudo test -s "$homes/buzz-$name/claude-token" || unsigned+=("$name")
   done
+  if ((${#unsigned[@]})); then
+    todo+=("  ${unsigned[*]}: buzz-server claude-token   (one token for all; none yet? make one with: $claude_cli setup-token)")
+  fi
   if sudo test -d "$homes/buzz-grok" && ! sudo test -s "$homes/buzz-grok/.grok/auth.json"; then
     todo+=("  grok: sudo -u buzz-grok -H $homes/buzz-grok/.grok/bin/grok login --device-auth")
   fi
