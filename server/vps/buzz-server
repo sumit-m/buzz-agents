@@ -70,20 +70,21 @@ latest_tag() {
     awk 'tolower($1) == "location:" {n = split($2, p, "/"); print p[n]}' | tr -d '\r'
 }
 
-# The repositories anyone can read; a private or missing one is skipped
-# (GitHub answers 404), unless the server needs it. Any other failure stops.
+# The repositories anyone can read; a private or missing one is skipped,
+# unless the server needs it. Asked of git: github.com serves its "not found"
+# page for a private repository with status 200. git asks for a login for
+# a private or missing one; any other failure (the network) stops.
 public_repos() {
-  local repo code
+  local repo err
   for repo in "${repos[@]}"; do
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 "https://github.com/$owner_repo/$repo")"
-    case "$code" in
-      200) echo "$repo" ;;
-      404)
-        [[ " ${required[*]} " == *" $repo "* ]] && die "$owner_repo/$repo isn't public; the server needs it"
-        log "skipping $owner_repo/$repo: not public (its agent stays without it)" >&2
-        ;;
-      *) die "github.com answered $code for $owner_repo/$repo" ;;
-    esac
+    if err="$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "https://github.com/$owner_repo/$repo" HEAD 2>&1 >/dev/null)"; then
+      echo "$repo"
+    elif [[ "$err" == *"could not read Username"* || "$err" == *"not found"* ]]; then
+      [[ " ${required[*]} " == *" $repo "* ]] && die "$owner_repo/$repo isn't public; the server needs it"
+      log "skipping $owner_repo/$repo: not public (its agent stays without it)" >&2
+    else
+      die "can't reach $owner_repo/$repo: $err"
+    fi
   done
 }
 
