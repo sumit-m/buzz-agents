@@ -16,6 +16,8 @@
 #                             the first asks for it, the rest reuse it;
 #                             --new-token replaces it for all of them
 #   buzz-server status        setup's state and the sign-ins still to do
+#   buzz-server wipe          before deleting the server: shreds every key,
+#                             token and secret, deletes all data and backups
 #   buzz-server help          this list
 #
 # Setup's steps, each safe to run again: fetch, image, dns, env, stack,
@@ -548,7 +550,51 @@ status() {
   return 0
 }
 
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+# Before a server is deleted: a provider may keep a deleted VM's disk (Euronodes
+# archives one that lived a day or more), so nothing secret should be on it.
+# Stops everything, shreds the sign-ins, keys and secrets, deletes the agents'
+# homes, the stack's data and the backups, then looks for anything left.
+wipe() {
+  local domain answer backup_dir left
+  # shellcheck disable=SC1090
+  domain="$(. "$setup_env" 2>/dev/null && echo "${BUZZ_DOMAIN:-}")"
+  [[ -n "$domain" ]] || die "no BUZZ_DOMAIN in $setup_env"
+  echo "This deletes $domain for good: its community, messages, media, repositories,"
+  echo "backups, agents' keys and sign-ins. Nothing can be restored afterwards."
+  read -rp "Type $domain to wipe it: " answer
+  [[ "$answer" == "$domain" ]] || die "not wiped"
+  backup_dir="$(grep -m1 '^BACKUP_DIR=' "$server_env" 2>/dev/null | cut -d= -f2)"
+
+  log "stopping everything"
+  sudo systemctl disable --now buzz-setup.service buzz-agents.target buzz-agents-api.socket \
+    buzz-backup.timer buzz-admin-collect.timer buzz-repo-files.socket 2>/dev/null || true
+  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-repo-files.service 2>/dev/null || true
+  XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user disable --now buzz-cleanup.timer 2>/dev/null || true
+  [[ -f "$server_env" ]] && (cd "$src/buzz-agents" && server/up.sh down -v 2>&1 | tail -1)
+
+  log "shredding sign-ins, keys and secrets"
+  sudo find "$homes" \( -name claude-token -o -name auth.json -o -name config.ini \
+    -o -name '*.key' -o -name .credentials.json \) -type f -exec shred -u {} + 2>/dev/null || true
+  sudo find /etc/buzz-agents/secrets -type f -exec shred -u {} + 2>/dev/null || true
+  for f in "$server_env" "$HOME/.config/buzz-server/restic-password" /etc/buzz-repo-files/env; do
+    sudo test -f "$f" && sudo shred -u "$f"
+  done
+
+  log "deleting the agents' homes, the backups and the stack's data"
+  sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions"
+  [[ -n "$backup_dir" ]] && sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
+  sudo touch "$state/wiped"
+
+  # Docker's images are public builds; the rest is searched.
+  left="$(sudo grep -rlsE --exclude-dir=docker 'sk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20}|nsec1[0-9a-z]{50}' /var/lib /etc /home /mnt 2>/dev/null || true)"
+  if [[ -n "$left" ]]; then
+    printf '%s\n' "$left" >&2
+    die "these still hold something token-like; look at them before deleting the server"
+  fi
+  log "wiped: no keys, tokens or secrets left; the server can be deleted"
+}
+
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   setup) setup ;;
@@ -558,6 +604,7 @@ case "${1:-}" in
     ;;
   sign-in) shift; sign_in "$@" ;;
   status) status ;;
+  wipe) wipe ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

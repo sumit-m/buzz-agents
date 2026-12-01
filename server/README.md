@@ -97,6 +97,14 @@ repository server). Keys, sign-ins, the `.env` and `agents.toml` stay as
 they are. github.com can serve the previous "latest" for a minute after a
 release; run it again if it finds nothing new.
 
+**Deleting a server:** run `buzz-server wipe` first (it asks you to type the
+domain). A provider may keep a deleted VM's disk: Euronodes archives one
+that lived a day or more. It stops everything, shreds the agents' sign-ins
+and keys and the server's secrets, deletes the agents' homes, the stack's
+data and the backups, then checks that nothing token-like is left. Shredded
+blocks may still survive in the provider's storage, so after deleting a
+long-lived server, also revoke its Claude token.
+
 ### From a dev machine (deploy.sh)
 
 The earlier route, kept until the GitHub one has built a server:
