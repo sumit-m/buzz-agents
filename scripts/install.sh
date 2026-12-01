@@ -41,9 +41,11 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 src="${SRC:-$HOME/src}"
 BUZZ_SRC="${BUZZ_SRC:-$src/buzz}"
 MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
-MAGE_CLI_SRC="${MAGE_CLI_SRC:-$src/mage-cli}"
+# A server has each CLI inside its agent's release (mage-agent/mage-cli);
+# a dev machine has its own checkout.
+MAGE_CLI_SRC="${MAGE_CLI_SRC:-$([[ -d "$MAGE_AGENT_SRC/mage-cli" ]] && echo "$MAGE_AGENT_SRC/mage-cli" || echo "$src/mage-cli")}"
 IMAGINE_AGENT_SRC="${IMAGINE_AGENT_SRC:-$src/grok-imagine-agent}"
-IMAGINE_CLI_SRC="${IMAGINE_CLI_SRC:-$src/grok-imagine-cli}"
+IMAGINE_CLI_SRC="${IMAGINE_CLI_SRC:-$([[ -d "$IMAGINE_AGENT_SRC/grok-imagine-cli" ]] && echo "$IMAGINE_AGENT_SRC/grok-imagine-cli" || echo "$src/grok-imagine-cli")}"
 OPT=/opt/buzz-agents
 HOMES="${HOMES:-/var/lib/buzz-agents}"
 NODE_VERSION="${NODE_VERSION:-24.18.0}"
@@ -106,7 +108,7 @@ done
 if [[ -d "$MAGE_AGENT_SRC" && -d "$HOMES/buzz-mage/mage" ]]; then
   cargo_build "$MAGE_AGENT_SRC"
   put "$MAGE_AGENT_SRC/target/release/mage-agent" "$OPT/bin/mage-agent" mage
-  # Its CLI may be missing (a private repository): the agent stays without it.
+  # Its CLI may be missing: the agent stays without it.
   if [[ -d "$MAGE_CLI_SRC" ]]; then
     cargo_build "$MAGE_CLI_SRC"
     put "$MAGE_CLI_SRC/target/release/mage" "$HOMES/buzz-mage/mage/mage" mage
@@ -120,7 +122,7 @@ fi
 if [[ -d "$IMAGINE_AGENT_SRC" && -d "$HOMES/buzz-imagine/imagine" ]]; then
   cargo_build "$IMAGINE_AGENT_SRC"
   put "$IMAGINE_AGENT_SRC/target/release/imagine-agent" "$OPT/bin/imagine-agent" imagine
-  # Its CLI may be missing (a private repository): the agent stays without it.
+  # Its CLI may be missing: the agent stays without it.
   if [[ -d "$IMAGINE_CLI_SRC" ]]; then
     cargo_build "$IMAGINE_CLI_SRC"
     put "$IMAGINE_CLI_SRC/target/release/imagine" "$HOMES/buzz-imagine/imagine/imagine" imagine

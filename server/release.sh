@@ -4,12 +4,13 @@
 # A server takes each repository's latest release (server/vps/buzz-server).
 # Needs only gh, signed in as the repositories' owner; push first.
 #
-#   server/release.sh [repo...]   (default: all seven)
+#   server/release.sh [repo...]   (default: the five a server takes; a CLI
+#                                 is rebuilt with its agent)
 set -euo pipefail
 
 owner="${BUZZ_GITHUB_OWNER:-sumit-m}"
 repos=("$@")
-((${#repos[@]})) || repos=(buzz buzz-web buzz-agents mage-agent mage-cli grok-imagine-agent grok-imagine-cli)
+((${#repos[@]})) || repos=(buzz buzz-web buzz-agents mage-agent grok-imagine-agent)
 tag="server-$(date -u +%Y.%m.%d-%H%M)"
 
 for repo in "${repos[@]}"; do

@@ -38,13 +38,13 @@ declare -A assets=(
   [buzz-web]=buzz-web-linux.tar.gz
   [buzz-agents]=buzz-agents-linux-x86_64.tar.gz
   [mage-agent]=mage-agent-linux-x86_64.tar.gz
-  [mage-cli]=mage-cli-linux-x86_64.tar.gz
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
-  [grok-imagine-cli]=imagine-cli-linux-x86_64.tar.gz
 )
-repos=(buzz buzz-web buzz-agents mage-agent mage-cli grok-imagine-agent grok-imagine-cli)
-# The server needs these; the rest (agents' programs) may be private, and
-# are skipped then: their agents stay without them.
+# The agents' releases carry their CLIs (mage-cli, grok-imagine-cli), so a
+# server needs no repository of those.
+repos=(buzz buzz-web buzz-agents mage-agent grok-imagine-agent)
+# The server needs these; an agent's repository that isn't public is
+# skipped: that agent stays without it.
 required=(buzz buzz-web buzz-agents)
 
 log() { echo "buzz-server: $*"; }
@@ -472,7 +472,7 @@ sign_in() {
       fi
       ;;
     mage)
-      sudo test -x "$homes/$user/mage/mage" || die "$wanted: no mage CLI on this server ($owner_repo/mage-cli isn't public?)"
+      sudo test -x "$homes/$user/mage/mage" || die "$wanted: no mage CLI on this server (it comes with $owner_repo/mage-agent's release)"
       read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
       echo
       [[ -n "$token" ]] || { log "skipped"; return; }
@@ -480,7 +480,7 @@ sign_in() {
       sudo -u "$user" -H sh -c 'cd ~/mage && ./mage login --refresh-token "$1"' _ "$token"
       ;;
     imagine)
-      sudo test -x "$homes/$user/imagine/imagine" || die "$wanted: no imagine CLI on this server ($owner_repo/grok-imagine-cli isn't public?)"
+      sudo test -x "$homes/$user/imagine/imagine" || die "$wanted: no imagine CLI on this server (it comes with $owner_repo/grok-imagine-agent's release)"
       sudo -u "$user" -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'
       ;;
     custom)
