@@ -95,7 +95,7 @@ password) is on one LUKS2 volume, a sparse file
 `/srv/buzz-data` and bound at the usual paths. A copy of the disk (a
 provider's archive or snapshot) holds nothing readable; the OS, the
 releases in `~/src` and the restic repository (encrypted with its own
-password) are outside. Swap is encrypted with a new key each boot and
+password) are outside. Swap is encrypted with a new key each boot (`buzz-swap.service`) and
 `/tmp` is in memory. Its passphrase is on the server only until `buzz-server
 saved`, so **after every boot Buzz stays down** (the site too) until you SSH
 in and run `buzz-server unlock`. Unattended upgrades still install

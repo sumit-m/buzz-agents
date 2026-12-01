@@ -310,12 +310,34 @@ write_gates() {
 # Where memory could reach the plain disk: swap, with a new random key each
 # boot, and /tmp, in memory. Reboots by hand: each needs an unlock.
 harden_disk() {
-  if [[ -f /swapfile ]] && ! grep -q '^cryptswap ' /etc/crypttab 2>/dev/null; then
+  # A unit of its own: crypttab's swap waits for a device systemd never
+  # marks ready (a dm device on a loop file).
+  if [[ -f /swapfile ]] && ! systemctl is-enabled -q buzz-swap.service 2>/dev/null; then
     sudo swapoff /swapfile 2>/dev/null || true
-    echo "cryptswap /swapfile /dev/urandom swap,cipher=aes-xts-plain64,size=512,nofail" | sudo tee -a /etc/crypttab >/dev/null
-    sudo sed -i 's|^/swapfile .*|/dev/mapper/cryptswap none swap sw,nofail 0 0|' /etc/fstab
+    sudo sed -i '\|^/swapfile |d' /etc/fstab
+    sudo tee /etc/systemd/system/buzz-swap.service >/dev/null <<'UNIT'
+# Written by buzz-server: swap encrypted with a new random key each boot.
+[Unit]
+Description=Encrypted swap (a new random key each boot)
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file /dev/urandom /swapfile buzz-swap
+ExecStart=mkswap -q /dev/mapper/buzz-swap
+ExecStart=swapon /dev/mapper/buzz-swap
+ExecStop=swapoff /dev/mapper/buzz-swap
+ExecStop=cryptsetup close buzz-swap
+
+[Install]
+WantedBy=swap.target
+UNIT
     sudo systemctl daemon-reload
-    sudo systemctl start dev-mapper-cryptswap.swap || log "encrypted swap starts at the next boot"
+    sudo systemctl enable --now buzz-swap.service
     log "swap: encrypted, a new key each boot"
   fi
   if [[ "$(findmnt -no FSTYPE /tmp)" != tmpfs ]]; then
