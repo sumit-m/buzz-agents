@@ -51,8 +51,10 @@ cat >/etc/systemd/system/buzz-setup.service <<EOF
 [Unit]
 Description=Buzz server setup (buzz-server setup)
 Wants=network-online.target
-After=network-online.target docker.service cloud-final.service
+# Not after cloud-final: that runs after multi-user.target, which wants this.
+After=network-online.target docker.service
 ConditionPathExists=!/var/lib/buzz-server/setup-done
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
@@ -61,6 +63,12 @@ WorkingDirectory=$home
 ExecStart=$home/src/buzz-agents/server/vps/buzz-server setup
 StandardOutput=append:/var/log/buzz-setup.log
 StandardError=inherit
+# Each step is safe to run again: a failure (the network during the
+# first-boot reboot, a download) retries, backing off to an hour.
+Restart=on-failure
+RestartSec=30
+RestartSteps=6
+RestartMaxDelaySec=1h
 
 [Install]
 WantedBy=multi-user.target
