@@ -105,20 +105,30 @@ done
 
 if [[ -d "$MAGE_AGENT_SRC" && -d "$HOMES/buzz-mage/mage" ]]; then
   cargo_build "$MAGE_AGENT_SRC"
-  cargo_build "$MAGE_CLI_SRC"
   put "$MAGE_AGENT_SRC/target/release/mage-agent" "$OPT/bin/mage-agent" mage
-  put "$MAGE_CLI_SRC/target/release/mage" "$HOMES/buzz-mage/mage/mage" mage
-  seed "$MAGE_CLI_SRC/models.ini" "$HOMES/buzz-mage/mage/models.ini"
-  seed "$MAGE_CLI_SRC/presets.ini" "$HOMES/buzz-mage/mage/presets.ini"
+  # Its CLI may be missing (a private repository): the agent stays without it.
+  if [[ -d "$MAGE_CLI_SRC" ]]; then
+    cargo_build "$MAGE_CLI_SRC"
+    put "$MAGE_CLI_SRC/target/release/mage" "$HOMES/buzz-mage/mage/mage" mage
+    seed "$MAGE_CLI_SRC/models.ini" "$HOMES/buzz-mage/mage/models.ini"
+    seed "$MAGE_CLI_SRC/presets.ini" "$HOMES/buzz-mage/mage/presets.ini"
+  else
+    echo "no $MAGE_CLI_SRC: the mage agent has no mage CLI"
+  fi
 fi
 
 if [[ -d "$IMAGINE_AGENT_SRC" && -d "$HOMES/buzz-imagine/imagine" ]]; then
   cargo_build "$IMAGINE_AGENT_SRC"
-  cargo_build "$IMAGINE_CLI_SRC"
   put "$IMAGINE_AGENT_SRC/target/release/imagine-agent" "$OPT/bin/imagine-agent" imagine
-  put "$IMAGINE_CLI_SRC/target/release/imagine" "$HOMES/buzz-imagine/imagine/imagine" imagine
-  seed "$IMAGINE_CLI_SRC/models.ini" "$HOMES/buzz-imagine/imagine/models.ini"
-  seed "$IMAGINE_CLI_SRC/presets.ini" "$HOMES/buzz-imagine/imagine/presets.ini"
+  # Its CLI may be missing (a private repository): the agent stays without it.
+  if [[ -d "$IMAGINE_CLI_SRC" ]]; then
+    cargo_build "$IMAGINE_CLI_SRC"
+    put "$IMAGINE_CLI_SRC/target/release/imagine" "$HOMES/buzz-imagine/imagine/imagine" imagine
+    seed "$IMAGINE_CLI_SRC/models.ini" "$HOMES/buzz-imagine/imagine/models.ini"
+    seed "$IMAGINE_CLI_SRC/presets.ini" "$HOMES/buzz-imagine/imagine/presets.ini"
+  else
+    echo "no $IMAGINE_CLI_SRC: the imagine agent has no imagine CLI"
+  fi
 fi
 
 # Node for the Claude adapter, from nodejs.org, checked against its sums.

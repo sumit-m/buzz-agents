@@ -43,6 +43,9 @@ declare -A assets=(
   [grok-imagine-cli]=imagine-cli-linux-x86_64.tar.gz
 )
 repos=(buzz buzz-web buzz-agents mage-agent mage-cli grok-imagine-agent grok-imagine-cli)
+# The server needs these; the rest (agents' programs) may be private, and
+# are skipped then: their agents stay without them.
+required=(buzz buzz-web buzz-agents)
 
 log() { echo "buzz-server: $*"; }
 die() { echo "buzz-server: $*" >&2; exit 1; }
@@ -67,11 +70,28 @@ latest_tag() {
     awk 'tolower($1) == "location:" {n = split($2, p, "/"); print p[n]}' | tr -d '\r'
 }
 
+# The repositories anyone can read; a private or missing one is skipped
+# (GitHub answers 404), unless the server needs it. Any other failure stops.
+public_repos() {
+  local repo code
+  for repo in "${repos[@]}"; do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 "https://github.com/$owner_repo/$repo")"
+    case "$code" in
+      200) echo "$repo" ;;
+      404)
+        [[ " ${required[*]} " == *" $repo "* ]] && die "$owner_repo/$repo isn't public; the server needs it"
+        log "skipping $owner_repo/$repo: not public (its agent stays without it)" >&2
+        ;;
+      *) die "github.com answered $code for $owner_repo/$repo" ;;
+    esac
+  done
+}
+
 # The repositories whose default branch is ahead of their latest release: a
 # build still running, or one that failed. git ls-remote isn't rate-limited.
 lagging() {
   local repo url head tag built
-  for repo in "${repos[@]}"; do
+  for repo in "$@"; do
     url="https://github.com/$owner_repo/$repo"
     head="$(git ls-remote "$url" HEAD | cut -f1)"
     tag="$(latest_tag "$repo")"
@@ -87,7 +107,7 @@ lagging() {
 wait_for_builds() {
   local waiting minutes=0 limit="${BUZZ_BUILD_WAIT:-45}" repo
   while :; do
-    waiting="$(lagging | xargs)"
+    waiting="$(lagging "$@" | xargs)"
     [[ -z "$waiting" ]] && return
     if [[ -n "${BUZZ_SERVER_NOW:-}" ]]; then
       log "not waiting for: $waiting (--now)"
@@ -107,10 +127,13 @@ wait_for_builds() {
 # the release's SHA256SUMS, once no build is running. Prints the repositories
 # that changed.
 fetch() {
-  local repo tag have tmp asset changed=()
-  wait_for_builds >&2
+  local repo tag have tmp asset changed=() available list
+  # A command substitution, so public_repos stopping stops this too.
+  list="$(public_repos)"
+  mapfile -t available <<<"$list"
+  wait_for_builds "${available[@]}" >&2
   sudo install -d -o "$USER" "$state/releases"
-  for repo in "${repos[@]}"; do
+  for repo in "${available[@]}"; do
     tag="$(latest_tag "$repo")"
     [[ "$tag" =~ ^server- ]] || die "$owner_repo/$repo has no release"
     have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
@@ -449,6 +472,7 @@ sign_in() {
       fi
       ;;
     mage)
+      sudo test -x "$homes/$user/mage/mage" || die "$wanted: no mage CLI on this server ($owner_repo/mage-cli isn't public?)"
       read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
       echo
       [[ -n "$token" ]] || { log "skipped"; return; }
@@ -456,6 +480,7 @@ sign_in() {
       sudo -u "$user" -H sh -c 'cd ~/mage && ./mage login --refresh-token "$1"' _ "$token"
       ;;
     imagine)
+      sudo test -x "$homes/$user/imagine/imagine" || die "$wanted: no imagine CLI on this server ($owner_repo/grok-imagine-cli isn't public?)"
       sudo -u "$user" -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'
       ;;
     custom)
