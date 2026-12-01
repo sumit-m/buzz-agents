@@ -906,6 +906,7 @@ wipe() {
   sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions \
     /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-repo-files/*"
   sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
+  sudo install -d "$state"
   sudo touch "$state/wiped"
 
   # Docker's images are public builds; the rest is searched.
