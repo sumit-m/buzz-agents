@@ -152,7 +152,7 @@ agents it touches. A new agent or key also needs `sudo buzz-agents install`.
 ### Grok
 
 The Grok Build CLI installs itself into the grok user's home and updates
-itself; sign it in there once:
+itself (on a VPS, `server/vps/deploy.sh` installs it); sign it in there once:
 
 ```sh
 sudo -u buzz-grok -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash'

@@ -19,7 +19,8 @@
 #   stack     server/up.sh up -d --wait, then waits for HTTPS on <domain>
 #   agents    buzz-agents install with an agents.toml for <domain>, the
 #             agents' keys, scripts/install.sh, the Claude tokens and mage's
-#             config.ini, membership in the community, then the agents start
+#             config.ini, the Grok Build CLI, membership in the community,
+#             then the agents start
 #   repofiles the repository server (deploy/repo-files), prebuilt here
 #   timers    the cleanup timer for the admin user, with linger (the
 #             nightly backup is a system timer `agents` installs)
@@ -30,7 +31,8 @@
 #             sync, the relay image when it changed, agents whose binaries
 #             changed, the repository server
 #
-# Grok and imagine sign in by hand on the VPS afterwards (README: Grok; and
+# Grok (its CLI installed by `agents`) and imagine sign in by hand on the
+# VPS afterwards (README: Grok; and
 # `imagine login --no-browser --manual-paste`); copies of their refreshing sign-ins would
 # invalidate the dev stack's.
 #
@@ -291,6 +293,18 @@ EOF
     put_secret "$homes/buzz-mage/mage/config.ini" "$homes/buzz-mage/mage/config.ini" buzz-mage:buzz-agents-admin 640
     log "mage config.ini"
   fi
+
+  # The Grok Build CLI installs into its agent's home and updates itself;
+  # signing it in stays by hand (README: Grok).
+  local command
+  for name in $names; do
+    command="$(python3 -c "import sys,tomllib; c=tomllib.load(open(sys.argv[1],'rb')); print(next(a for a in c['agent'] if a['name']==sys.argv[2]).get('command',''))" "$dev_agents/agents.toml" "$name")"
+    [[ "$command" == "~/.grok/bin/grok" ]] || continue
+    if ! remote "sudo test -x $homes/buzz-$name/.grok/bin/grok"; then
+      remote "sudo -u buzz-$name -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash'" >/dev/null
+      log "grok CLI for $name; sign it in on the VPS (README: Grok)"
+    fi
+  done
 
   log "members"
   local pub
