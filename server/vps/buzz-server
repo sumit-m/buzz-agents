@@ -191,40 +191,46 @@ EOF
 
 agents() {
   log "agents"
-  local config="$src/buzz-agents/agents.toml" name key command pub
+  local config="$src/buzz-agents/agents.toml" name key command pub row rows
   if [[ ! -f "$config" ]]; then
     sed -e "s|@DOMAIN@|$domain|g" -e "s|@OWNER@|$owner|g" "$src/buzz-agents/server/vps/agents.toml.in" >"$config"
     log "agents.toml for $domain"
   fi
+  # Read once: commands in the loops (docker compose exec) would eat stdin.
+  mapfile -t rows < <(agent_rows "$config")
   # A new key per agent, made here; install reads every key.
   sudo groupadd -f buzz-agents-admin
   sudo install -d -o root -g buzz-agents-admin -m 2770 /etc/buzz-agents/secrets
-  while IFS=$'\t' read -r name key command; do
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r name key command <<<"$row"
     if ! sudo test -f "/etc/buzz-agents/secrets/$key"; then
-      sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" keygen "$key" >/dev/null
+      sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" keygen "$key" >/dev/null 2>&1
       sudo chgrp buzz-agents-admin "/etc/buzz-agents/secrets/$key"
       log "new key $key for $name"
     fi
-  done < <(agent_rows "$config")
+  done
 
   sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" install | tail -3
   cmp -s "$config" /etc/buzz-agents/agents.toml || log "/etc/buzz-agents/agents.toml differs from $config; not replaced"
   # A fresh login (sudo -u), so the admin group install just added applies.
   install_agents --no-restart
 
-  while IFS=$'\t' read -r name key command; do
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r name key command <<<"$row"
     # The Grok Build CLI installs into its agent's home and updates itself.
     # shellcheck disable=SC2088 # the literal value agents.toml holds
     if [[ "$command" == '~/.grok/bin/grok' ]] && ! sudo test -x "$homes/buzz-$name/.grok/bin/grok"; then
-      sudo -u "buzz-$name" -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash' >/dev/null
+      sudo -u "buzz-$name" -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash' </dev/null >/dev/null
       log "grok CLI for $name"
     fi
     pub="$(cat "/etc/buzz-agents/auth/${key%.key}.pub" 2>/dev/null || true)"
     [[ "$pub" =~ ^[0-9a-f]{64}$ ]] || { log "no public key for $name"; continue; }
-    if (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin add-member --pubkey "$pub") >/dev/null 2>&1; then
+    if (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin add-member --pubkey "$pub") </dev/null >/dev/null 2>&1; then
       log "member $name"
+    else
+      log "member $name: buzz-admin refused (already a member?)"
     fi
-  done < <(agent_rows "$config")
+  done
   sudo systemctl enable --now buzz-agents.target buzz-agents-api.socket 2>&1 | tail -2 || true
 }
 
