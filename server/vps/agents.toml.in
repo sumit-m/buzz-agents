@@ -1,0 +1,58 @@
+# buzz-agents on @DOMAIN@, written by server/vps/buzz-server setup from
+# server/vps/agents.toml.in. Installed as /etc/buzz-agents/agents.toml; one
+# Unix user per key (buzz-<key>), homes in /var/lib/buzz-agents, keys made
+# on this server in /etc/buzz-agents/secrets.
+relay = "wss://@DOMAIN@"
+owner = "@OWNER@"
+
+[env]
+PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz-agents/node/bin:/usr/local/bin:/usr/bin:/bin"
+
+[[agent]]
+name = "opus"
+harness = "claude"
+# `opus` is the adapter's name for Claude Opus with a 1M context.
+model = "opus"
+effort = "high"
+permission_mode = "auto"
+memory_max = "3G"
+secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
+
+[[agent]]
+name = "sonnet"
+harness = "claude"
+model = "sonnet"
+effort = "high"
+permission_mode = "auto"
+memory_max = "3G"
+secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
+
+[[agent]]
+name = "fable"
+harness = "claude"
+model = "fable"
+effort = "high"
+permission_mode = "auto"
+memory_max = "3G"
+secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
+
+[[agent]]
+name = "grok"
+harness = "custom"
+# Grok Build CLI, installed into the grok user's home by buzz-server setup.
+command = "~/.grok/bin/grok"
+model = "grok-4.7"
+memory_max = "3G"
+env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }
+
+[[agent]]
+name = "mage"
+harness = "mage"
+memory_max = "512M"
+env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
+
+[[agent]]
+name = "imagine"
+harness = "imagine"
+memory_max = "512M"
+env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }

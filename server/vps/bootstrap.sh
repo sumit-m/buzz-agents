@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# First-boot setup for a Buzz VPS on Ubuntu 26.04 LTS: the generic base the
-# deploy script expects. No secrets, no domain, none of our code; those come
-# later from WSL over SSH. Safe to run again.
+# First-boot setup for a Buzz VPS on Ubuntu 26.04 LTS: the generic base
+# buzz-server setup builds on. No secrets, no domain. Safe to run again.
 #
-# As the Euronodes recipe: cloud-init.sh wraps this into a #cloud-config.
-# On a bare VPS: copy it over, then as root
+# From the recipe (cloud-init.sh): first-boot.sh runs it from buzz-agents'
+# latest release. On a bare VPS, as root:
 #   bash bootstrap.sh <user> "<ssh public key>"
 # Block storage attached later (Euronodes adds it only after ordering):
-#   sudo bash /root/buzz-bootstrap.sh --backup-disk <user>
+#   sudo bash ~<user>/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>
 # runs the disk step alone, moving any backups already in /mnt/backup onto it.
 #
 # Sets up: the admin user (sudo without a password, docker, the SSH key);
@@ -111,9 +110,9 @@ apt_get -q -y install --no-install-recommends \
   docker.io docker-compose-v2 docker-buildx
 
 log "nak"
-# nak (github.com/fiatjaf/nak): the community's first owner makes their key
-# here with `nak key generate`, and gives deploy.sh its npub. The nodb build
-# keeps no local stores, so nothing of a key is written anywhere.
+# nak (github.com/fiatjaf/nak): buzz-server turns the owner's npub into hex
+# with it, and an owner can make a key with `nak key generate`. The nodb
+# build keeps no local stores, so nothing of a key is written anywhere.
 nak_version=v0.22.3
 nak_sha256=a0d2b7be59572cddeb63f216fd5b0d4b63f73b4a0ae2216114ffc35a3e6c4b2b
 if ! /usr/local/bin/nak --version 2>/dev/null | grep -qxF "nak version $nak_version"; then

@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+# The Buzz server from GitHub alone: every build is the latest GitHub
+# release of each repository; keys and secrets are made here. Runs on the
+# VPS as the admin user (sudo without a password, as bootstrap.sh sets up).
+#
+#   buzz-server setup         a new server, from /etc/buzz-server/setup.env
+#                             (BUZZ_DOMAIN, OWNER_NPUB; the recipe writes it).
+#                             buzz-setup.service runs it from first boot;
+#                             run it again to resume after a failure.
+#   buzz-server update        each repository's latest release, restarting
+#                             only what changed
+#   buzz-server claude-token  an existing long-lived Claude token (from
+#                             `claude setup-token`) for every Claude agent
+#   buzz-server status        setup's state and the sign-ins still to do
+#
+# Setup's steps, each safe to run again: fetch, image, dns, env, stack,
+# agents, repofiles, timers, backups. Log: /var/log/buzz-setup.log when run
+# by the unit. State: /var/lib/buzz-server.
+set -euo pipefail
+
+owner_repo="${BUZZ_GITHUB_OWNER:-sumit-m}"
+src="$HOME/src"
+state="${BUZZ_SERVER_STATE:-/var/lib/buzz-server}"
+setup_env="${BUZZ_SETUP_ENV:-/etc/buzz-server/setup.env}"
+server_env="$HOME/.config/buzz-server/.env"
+homes=/var/lib/buzz-agents
+agents_bin=/opt/buzz-agents/bin/buzz-agents
+# repository → release asset
+declare -A assets=(
+  [buzz]=buzz-linux-x86_64.tar.gz
+  [buzz-web]=buzz-web-linux.tar.gz
+  [buzz-agents]=buzz-agents-linux-x86_64.tar.gz
+  [mage-agent]=mage-agent-linux-x86_64.tar.gz
+  [mage-cli]=mage-cli-linux-x86_64.tar.gz
+  [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
+  [grok-imagine-cli]=imagine-cli-linux-x86_64.tar.gz
+)
+repos=(buzz buzz-web buzz-agents mage-agent mage-cli grok-imagine-agent grok-imagine-cli)
+
+log() { echo "buzz-server: $*"; }
+die() { echo "buzz-server: $*" >&2; exit 1; }
+mark() { sudo install -d "$state" && echo "$1" | sudo tee "$state/step" >/dev/null; }
+
+[[ $EUID -ne 0 ]] || die "run as the admin user, not root"
+
+load_setup() {
+  [[ -r "$setup_env" ]] || die "no $setup_env (BUZZ_DOMAIN=, OWNER_NPUB=)"
+  # shellcheck disable=SC1090
+  source "$setup_env"
+  domain="${BUZZ_DOMAIN:?BUZZ_DOMAIN in $setup_env}"
+  [[ "$domain" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "BUZZ_DOMAIN '$domain' isn't a domain name"
+  owner="$(nak decode "${OWNER_NPUB:?OWNER_NPUB in $setup_env}" 2>/dev/null || true)"
+  [[ "$owner" =~ ^[0-9a-f]{64}$ ]] || die "OWNER_NPUB isn't an npub"
+}
+
+# fetch: each repository's latest release into ~/src/<repo>, checked against
+# the release's SHA256SUMS. Prints the repositories that changed.
+fetch() {
+  local repo tag have tmp asset changed=()
+  sudo install -d -o "$USER" "$state/releases"
+  for repo in "${repos[@]}"; do
+    tag="$(curl -fsSL --retry 3 "https://api.github.com/repos/$owner_repo/$repo/releases/latest" | jq -r .tag_name)"
+    [[ -n "$tag" && "$tag" != null ]] || die "$owner_repo/$repo has no release"
+    have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
+    [[ "$have" == "$tag" ]] && continue
+    asset="${assets[$repo]}"
+    tmp="$(mktemp -d)"
+    curl -fsSL --retry 3 -o "$tmp/$asset" "https://github.com/$owner_repo/$repo/releases/download/$tag/$asset"
+    curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "https://github.com/$owner_repo/$repo/releases/download/$tag/SHA256SUMS"
+    (cd "$tmp" && sha256sum -c --quiet SHA256SUMS) || die "$repo $tag: checksum mismatch"
+    mkdir -p "$tmp/x" "$src/$repo"
+    tar -xzf "$tmp/$asset" -C "$tmp/x"
+    # The built client is replaced whole; elsewhere local files (agents.toml) stay.
+    if [[ -d "$tmp/x/web/dist" ]]; then
+      mkdir -p "$src/$repo/web/dist"
+      rsync -a --delete "$tmp/x/web/dist/" "$src/$repo/web/dist/"
+    fi
+    rsync -a --exclude web/dist "$tmp/x/" "$src/$repo/"
+    rm -rf -- "$tmp"
+    echo "$tag" >"$state/releases/$repo"
+    changed+=("$repo")
+    log "fetched $repo $tag" >&2
+  done
+  sudo ln -sf "$src/buzz-agents/server/vps/buzz-server" /usr/local/bin/buzz-server
+  echo "${changed[*]}"
+}
+
+relay_image() { cat "$src/buzz/relay-image.txt"; }
+
+image() {
+  local image
+  image="$(relay_image)"
+  docker image inspect "$image" >/dev/null 2>&1 || { log "pulling $image"; docker pull -q "$image" >/dev/null; }
+}
+
+# dns: wait until the domain points at this server.
+dns() {
+  local ip resolved waited=0
+  ip="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
+  while :; do
+    resolved="$(getent ahostsv4 "$domain" | awk 'NR == 1 {print $1}' || true)"
+    [[ "$resolved" == "$ip" ]] && { log "$domain -> $ip"; return; }
+    ((waited % 10 == 0)) && log "waiting for $domain to point at $ip (now: ${resolved:-nothing})"
+    sleep 60
+    waited=$((waited + 1))
+  done
+}
+
+env_file() {
+  if [[ -f "$server_env" ]]; then
+    log "server .env already there (not changed)"
+    return
+  fi
+  log "server .env (secrets made here)"
+  (
+    umask 077
+    mkdir -p "$(dirname "$server_env")"
+    while IFS= read -r line; do
+      while [[ $line =~ @hex([0-9]+)@ ]]; do
+        line="${line/@hex${BASH_REMATCH[1]}@/$(openssl rand -hex "${BASH_REMATCH[1]}")}"
+      done
+      printf '%s\n' "$line"
+    done >"$server_env.new" <<EOF
+# The Buzz server's relay stack settings (server/env.example). Made by
+# server/vps/buzz-server; the secrets were generated on this server.
+BUZZ_IMAGE=$(relay_image)
+BUZZ_MEDIA_GC=on
+BUZZ_DOMAIN=$domain
+RELAY_URL=wss://$domain
+BUZZ_MEDIA_BASE_URL=https://$domain/media
+BUZZ_MEDIA_SERVER_DOMAIN=$domain
+BUZZ_CORS_ORIGINS=https://$domain
+BUZZ_TLS=acme
+CADDY_BIND=0.0.0.0
+CADDY_HTTP_PORT=80
+CADDY_HTTPS_PORT=443
+BUZZ_REQUIRE_AUTH_TOKEN=true
+BUZZ_REQUIRE_RELAY_MEMBERSHIP=true
+BUZZ_ALLOW_NIP_OA_AUTH=true
+BUZZ_AUTO_MIGRATE=true
+BUZZ_GIT_CONFORMANCE_PROBE=true
+BUZZ_PUSH_ENABLED=false
+BUZZ_PUSH_GATEWAY_DELIVERY_URL=https://push.buzz.xyz/v1/deliveries/apns
+RUST_LOG=buzz_relay=info,buzz_db=info,buzz_auth=info,buzz_pubsub=info,tower_http=info
+RELAY_OWNER_PUBKEY=$owner
+RELAY_OPERATOR_PUBKEYS=$owner
+RELAY_OPERATOR_API_ORIGIN=https://$domain
+BUZZ_RELAY_PRIVATE_KEY=@hex32@
+BUZZ_GIT_HOOK_HMAC_SECRET=@hex32@
+POSTGRES_DB=buzz
+POSTGRES_USER=buzz
+POSTGRES_PASSWORD=@hex24@
+REDIS_PASSWORD=@hex24@
+BUZZ_S3_ACCESS_KEY=@hex12@
+BUZZ_S3_SECRET_KEY=@hex24@
+BUZZ_S3_BUCKET=buzz-media
+BUZZ_GIT_S3_BUCKET=
+BUZZ_S3_ADDRESSING_STYLE=path
+BUZZ_HTTP_PORT=3000
+BUZZ_WEB_CADDYFILE=$src/buzz-web/deploy/Caddyfile
+BUZZ_WEB_DIST=$src/buzz-web/web/dist
+BACKUP_DIR=/mnt/backup/buzz
+EOF
+    if grep -q '@hex' "$server_env.new"; then exit 1; fi
+    mv "$server_env.new" "$server_env"
+  )
+}
+
+stack() {
+  log "stack"
+  (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -3)
+  log "waiting for https://$domain (Let's Encrypt)"
+  for _ in $(seq 1 60); do
+    if curl -fsS -o /dev/null --max-time 10 "https://$domain/"; then
+      log "https://$domain answers with a trusted certificate"
+      return
+    fi
+    sleep 10
+  done
+  die "https://$domain didn't come up; see: cd ~/src/buzz-agents && server/up.sh logs caddy"
+}
+
+# The agents in agents.toml, as name<TAB>key file<TAB>command.
+agent_rows() {
+  python3 - "$1" <<'EOF'
+import sys, tomllib
+for a in tomllib.load(open(sys.argv[1], "rb")).get("agent", []):
+    print(a["name"], a.get("key", a["name"] + ".key"), a.get("command", ""), sep="\t")
+EOF
+}
+
+agents() {
+  log "agents"
+  local config="$src/buzz-agents/agents.toml" name key command pub
+  if [[ ! -f "$config" ]]; then
+    sed -e "s|@DOMAIN@|$domain|g" -e "s|@OWNER@|$owner|g" "$src/buzz-agents/server/vps/agents.toml.in" >"$config"
+    log "agents.toml for $domain"
+  fi
+  # A new key per agent, made here; install reads every key.
+  sudo groupadd -f buzz-agents-admin
+  sudo install -d -o root -g buzz-agents-admin -m 2770 /etc/buzz-agents/secrets
+  while IFS=$'\t' read -r name key command; do
+    if ! sudo test -f "/etc/buzz-agents/secrets/$key"; then
+      sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" keygen "$key" >/dev/null
+      sudo chgrp buzz-agents-admin "/etc/buzz-agents/secrets/$key"
+      log "new key $key for $name"
+    fi
+  done < <(agent_rows "$config")
+
+  sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" install | tail -3
+  cmp -s "$config" /etc/buzz-agents/agents.toml || log "/etc/buzz-agents/agents.toml differs from $config; not replaced"
+  # A fresh login (sudo -u), so the admin group install just added applies.
+  install_agents --no-restart
+
+  while IFS=$'\t' read -r name key command; do
+    # The Grok Build CLI installs into its agent's home and updates itself.
+    # shellcheck disable=SC2088 # the literal value agents.toml holds
+    if [[ "$command" == '~/.grok/bin/grok' ]] && ! sudo test -x "$homes/buzz-$name/.grok/bin/grok"; then
+      sudo -u "buzz-$name" -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash' >/dev/null
+      log "grok CLI for $name"
+    fi
+    pub="$(cat "/etc/buzz-agents/auth/${key%.key}.pub" 2>/dev/null || true)"
+    [[ "$pub" =~ ^[0-9a-f]{64}$ ]] || { log "no public key for $name"; continue; }
+    if (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin add-member --pubkey "$pub") >/dev/null 2>&1; then
+      log "member $name"
+    fi
+  done < <(agent_rows "$config")
+  sudo systemctl enable --now buzz-agents.target buzz-agents-api.socket 2>&1 | tail -2 || true
+}
+
+repofiles() {
+  log "repository server"
+  (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="https://$domain" \
+    REPO_FILES_BUILT="$src/buzz-web/server/repo-files/dist/repo-files.mjs" \
+    deploy/repo-files/install.sh --system | tail -2)
+}
+
+timers() {
+  log "timers"
+  sudo loginctl enable-linger "$USER"
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+  for _ in $(seq 1 30); do [[ -S "$XDG_RUNTIME_DIR/bus" ]] && break; sleep 1; done
+  install -d "$HOME/.config/systemd/user"
+  install -m 644 "$src"/buzz-agents/systemd/user/buzz-*.service "$src"/buzz-agents/systemd/user/buzz-*.timer "$HOME/.config/systemd/user/"
+  systemctl --user daemon-reload
+  systemctl --user enable --now buzz-cleanup.timer
+}
+
+backups() {
+  log "backups"
+  "$src/buzz-agents/server/backup.sh" --init
+}
+
+setup() {
+  load_setup
+  local step
+  for step in fetch image dns env_file stack agents repofiles timers backups; do
+    mark "$step"
+    if [[ $step == fetch ]]; then fetch >/dev/null; else "$step"; fi
+  done
+  mark 'done'
+  sudo touch "$state/setup-done"
+  log "setup done: $(status_line)"
+  signins
+}
+
+caddy_current() {
+  (cd "$src/buzz-agents" &&
+    if ! server/up.sh exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - "$src/buzz-web/deploy/Caddyfile"; then
+      log "Caddy (its Caddyfile changed)"
+      server/up.sh up -d --force-recreate --wait caddy 2>&1 | tail -1
+    fi)
+}
+
+update() {
+  [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] || die "setup hasn't finished; run: buzz-server setup"
+  local changed image running
+  changed=" $(fetch) "
+  [[ "$changed" == "  " ]] && { log "every repository is at its latest release"; return; }
+  log "changed:$changed"
+  if [[ "$changed" == *" buzz "* ]]; then
+    image="$(relay_image)"
+    running="$(grep -m1 '^BUZZ_IMAGE=' "$server_env" | cut -d= -f2)"
+    if [[ "$running" != "$image" ]]; then
+      docker pull -q "$image" >/dev/null
+      sed -i "s|^BUZZ_IMAGE=.*|BUZZ_IMAGE=$image|" "$server_env"
+      log "relay: $running -> $image"
+      (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -3)
+    fi
+  fi
+  [[ "$changed" == *" buzz-web "* ]] && caddy_current
+  install_agents
+  if [[ "$changed" == *" buzz-web "* ]]; then
+    (cd "$src/buzz-web" && REPO_FILES_BUILT="$src/buzz-web/server/repo-files/dist/repo-files.mjs" deploy/repo-files/install.sh | tail -1)
+  fi
+  "$agents_bin" status
+}
+
+claude_agents() {
+  python3 - /etc/buzz-agents/agents.toml <<'EOF'
+import sys, tomllib
+for a in tomllib.load(open(sys.argv[1], "rb")).get("agent", []):
+    if a.get("harness") == "claude":
+        print(a["name"])
+EOF
+}
+
+# install.sh, showing only what changed; its own failure still fails.
+install_agents() {
+  local out
+  out="$(mktemp)"
+  # shellcheck disable=SC2024 # the same user; the file is theirs
+  if ! sudo -u "$USER" -H bash -c "cd '$src/buzz-agents' && scripts/install.sh --no-build $*" >"$out" 2>&1; then
+    cat "$out" >&2
+    rm -f "$out"
+    die "scripts/install.sh failed"
+  fi
+  grep -E '^(updated|restart|everything)|restarted' "$out" || true
+  rm -f "$out"
+}
+
+claude_token() {
+  local token names name
+  names="$(claude_agents)"
+  [[ -n "$names" ]] || die "no Claude agents in /etc/buzz-agents/agents.toml"
+  read -rsp "Claude token (from \`claude setup-token\`; Enter skips): " token
+  echo
+  [[ -n "$token" ]] || { log "skipped"; return; }
+  [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
+  for name in $names; do
+    printf '%s\n' "$token" | sudo sh -c "umask 077; cat > '$homes/buzz-$name/claude-token.new' &&
+      chown 'buzz-$name:buzz-agents-admin' '$homes/buzz-$name/claude-token.new' &&
+      chmod 640 '$homes/buzz-$name/claude-token.new' &&
+      mv '$homes/buzz-$name/claude-token.new' '$homes/buzz-$name/claude-token'"
+    log "claude-token for $name"
+  done
+  # shellcheck disable=SC2086
+  "$agents_bin" restart $names
+}
+
+status_line() {
+  local step
+  step="$(cat "$state/step" 2>/dev/null || echo "not started")"
+  if [[ "$step" == "done" ]]; then
+    # shellcheck disable=SC1090
+    echo "set up for $(. "$setup_env" && echo "$BUZZ_DOMAIN")"
+  elif systemctl is-active -q buzz-setup.service; then
+    echo "setting up: $step"
+  else
+    echo "setup stopped at '$step'; see /var/log/buzz-setup.log, then run: buzz-server setup"
+  fi
+}
+
+# The sign-ins still to do.
+signins() {
+  local name todo=()
+  [[ -f /etc/buzz-agents/agents.toml ]] || return 0
+  for name in $(claude_agents); do
+    sudo test -s "$homes/buzz-$name/claude-token" ||
+      todo+=("  $name: buzz-server claude-token   (or: sudo -u buzz-$name -H /opt/buzz-agents/claude/node_modules/.bin/claude setup-token, then save it as $homes/buzz-$name/claude-token)")
+  done
+  if sudo test -d "$homes/buzz-grok" && ! sudo test -s "$homes/buzz-grok/.grok/auth.json"; then
+    todo+=("  grok: sudo -u buzz-grok -H $homes/buzz-grok/.grok/bin/grok login --device-auth")
+  fi
+  if sudo test -d "$homes/buzz-mage/mage" && ! sudo grep -qs '^refresh-token=.' "$homes/buzz-mage/mage/config.ini"; then
+    todo+=("  mage: sudo -u buzz-mage -H sh -c 'cd ~/mage && ./mage login --refresh-token <token>'   (mage-cli README: refresh token)")
+  fi
+  if sudo test -d "$homes/buzz-imagine/imagine" && ! sudo test -s "$homes/buzz-imagine/imagine/config.ini"; then
+    todo+=("  imagine: sudo -u buzz-imagine -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'")
+  fi
+  if ((${#todo[@]})); then
+    echo "Sign in the agents:"
+    printf '%s\n' "${todo[@]}"
+    echo "Then turn them on in the web app: Settings > Server agents."
+  else
+    echo "Every agent is signed in."
+  fi
+  if [[ -f "$HOME/.config/buzz-server/restic-password" && ! -f "$HOME/.config/buzz-server/restic-password-saved" ]]; then
+    echo "Backups: copy the restic password (cat ~/.config/buzz-server/restic-password) into a password manager,"
+    echo "  then: touch ~/.config/buzz-server/restic-password-saved"
+  fi
+}
+
+status() {
+  echo "Buzz server: $(status_line)"
+  [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] && signins
+  return 0
+}
+
+case "${1:-}" in
+  setup) setup ;;
+  update) update ;;
+  claude-token) claude_token ;;
+  status) status ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

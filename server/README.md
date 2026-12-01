@@ -29,67 +29,64 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 7. The backup repository, once: `server/backup.sh --init`, then copy
    `~/.config/buzz-server/restic-password` into a password manager.
 
-## A new VPS
+## A new VPS, from GitHub
 
-[vps/bootstrap.sh](vps/bootstrap.sh) sets up the base a fresh Ubuntu 26.04
-VPS needs before the steps above: your user (sudo, docker, SSH key); SSH by
-key only, no root; fail2ban; `ufw` for 22, 80 and 443; unattended security
-updates rebooting at 04:30 UTC (after the 03:30 backup); Docker with Compose
-and Buildx from Ubuntu's archive; git, curl, jq, rsync, restic and build
-tools; nak (pinned; a new owner makes their key with it, see below); 4 GB of swap; the journald cap; UTC; and an empty second disk as
-`/mnt/backup` (the `BACKUP_DIR` in [env.example](env.example)). No secrets,
-domain or code: those come from WSL afterwards. Safe to run again.
+Every build comes from the latest GitHub release of each repository (sumit-m:
+buzz, buzz-web, buzz-agents, mage-agent, mage-cli, grok-imagine-agent,
+grok-imagine-cli); keys and secrets are made on the server. Nothing comes
+from a dev machine.
 
-- **As the Euronodes recipe:** `server/vps/cloud-init.sh [user] [key.pub] >
-  recipe.yaml` (defaults: your user and `~/.ssh/id_ed25519.pub`), then paste
-  the file into the recipe field when ordering. It creates the user and key
-  first, runs the script on first boot, and reboots if an update asks.
-  Progress: `/var/log/cloud-init-output.log`.
-- **On a bare VPS:** copy the script over, then as root
-  `bash bootstrap.sh <user> "<ssh public key>"`.
-- **Block storage added later** (Euronodes attaches it only after ordering):
-  `sudo bash /root/buzz-bootstrap.sh --backup-disk <user>` runs the disk step
-  alone. It formats only an empty disk (or remounts ours), moves any backups
-  already in `/mnt/backup` onto it, and mounts it there.
+1. Make the owner's key once, on any machine, and keep the nsec in a password
+   manager (an existing npub works too):
 
-Then, from WSL with the key unlocked (`ssh-add`), deploy a fresh community
-owned by your key (`OWNER_PUBKEY`, npub or hex):
+   ```sh
+   sk=$(nak key generate); nak encode nsec "$sk"; nak key public "$sk" | nak encode npub; unset sk
+   ```
+2. The recipe: `server/vps/cloud-init.sh > recipe.yaml`, then fill the five
+   blank values at its top (the comment there says what each is:
+   `hostname`, `ADMIN_USER`, `SSH_PUBLIC_KEY`, `BUZZ_DOMAIN`, `OWNER_NPUB`).
+   Paste it into the recipe field when ordering. A blank value stops first
+   boot with a message in `/var/log/cloud-init-output.log`.
+3. Point the domain's DNS (A record) at the new server's IP. Nothing else by
+   hand: [vps/first-boot.sh](vps/first-boot.sh) makes your user and key,
+   fetches buzz-agents' latest release, runs
+   [vps/bootstrap.sh](vps/bootstrap.sh) (SSH by key only, no root; fail2ban;
+   `ufw` for 22, 80 and 443; no public IPv6; unattended security updates
+   rebooting at 04:30 UTC; Docker; nak; 4 GB of swap; the journald cap; UTC;
+   an empty second disk as `/mnt/backup`), then starts `buzz-setup.service`,
+   which runs `buzz-server setup` until it's done: the latest releases
+   (checked against their SHA256SUMS), the relay image, a wait for the
+   domain to point here, the server `.env` (secrets made here), the stack and
+   Let's Encrypt, the agents (opus, sonnet, fable, grok, mage, imagine from
+   [vps/agents.toml.in](vps/agents.toml.in), each with a new key, as
+   members), the Grok CLI, the repository server, timers, and the restic
+   repository. Log: `/var/log/buzz-setup.log`.
+4. SSH in: the login message (`buzz-server status`) lists the sign-ins left.
+   Claude: `buzz-server claude-token` takes a long-lived token from `claude
+   setup-token` (pasted, not echoed) for every Claude agent. Then turn the
+   agents on in the web app, Settings → Server agents, and copy the restic
+   password into a password manager.
+5. Open the site, Welcome → I'm already a member, and paste the owner's nsec.
 
-```sh
-OWNER_PUBKEY=npub1… server/vps/deploy.sh upn@<ip> <domain> [step...]
-```
+A step that fails stops setup with the reason in the log and the login
+message; fix it and run `buzz-server setup` again. Block storage added later
+(Euronodes attaches it only after ordering):
+`sudo bash ~/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>`.
 
-A new owner makes their key on the VPS first, with nothing saved and the
-secret never on a command line; keep the nsec in a password manager and
-give the npub to the deploy:
+**Releases:** each repository's release workflow builds Linux x86_64 on a
+`server-*` tag; `server/release.sh [repo...]` tags the head of each one on
+GitHub (push first). **Updates:** `buzz-server update` on the server takes
+each repository's latest release and restarts only what changed (the relay
+when its image changed, agents whose binaries changed, Caddy when its
+Caddyfile changed, the repository server). Keys, sign-ins, the `.env` and
+`agents.toml` stay as they are.
 
-```sh
-sk=$(nak key generate); nak encode nsec "$sk"; nak key public "$sk" | nak encode npub; unset sk
-```
+### From a dev machine (deploy.sh)
 
-After the deploy, open the site, Welcome → I already have a key, and paste
-the nsec.
-
-Steps, safe to rerun: `check` (SSH, DNS, builds), `sync` (checkouts and
-binaries to `~/src` there), `image` (the relay image, `docker save | load`),
-`env` (the server `.env`, secrets made on the VPS, only if missing),
-`stack` (`up.sh`, then waits for Let's Encrypt), `agents` (keys, install,
-Claude tokens and mage's config.ini, members, start), `repofiles`, `timers`
-(cleanup, with linger), `backups` (the restic repository and its
-password; copy the password into a password manager). Grok and imagine sign in by hand after.
-
-To ship changes to a running server, build them here first (the web client
-with buzz-web `deploy/update.sh --no-pull`, the relay with
-`build-relay-image.sh`, agents with `cargo build --release`), then:
-
-```sh
-server/vps/deploy.sh upn@<ip> <domain> update
-```
-
-It copies the web client (live on the next page load), switches the relay
-image and restarts the stack only when the image changed, restarts only the
-agents whose binaries changed, and replaces the repository server. Keys,
-sign-ins, the server `.env` secrets and `agents.toml` stay as they are.
+The earlier route, kept until the GitHub one has built a server:
+`OWNER_PUBKEY=npub1… server/vps/deploy.sh upn@<ip> <domain> [step...]` ships
+this machine's builds and its agents' keys over SSH; `… update` ships
+changes. Its header lists the steps.
 
 Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 443; UDP 443): ports Docker publishes skip `ufw`.
