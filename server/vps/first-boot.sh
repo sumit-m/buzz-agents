@@ -15,6 +15,8 @@ for value in ADMIN_USER SSH_PUBLIC_KEY BUZZ_DOMAIN OWNER_NPUB; do
 done
 user="$ADMIN_USER"
 key="$SSH_PUBLIC_KEY"
+[[ "$key" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh.com)\  ]] ||
+  { log "SSH_PUBLIC_KEY needs the whole .pub line, starting with its type (ssh-ed25519 AAAA...)" >&2; exit 1; }
 owner="${GITHUB_OWNER:-sumit-m}"
 
 # The admin user before anything that can fail, so SSH always gets in.

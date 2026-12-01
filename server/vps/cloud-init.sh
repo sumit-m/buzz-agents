@@ -19,9 +19,10 @@ cat <<EOF
 # server; then point the domain's DNS (A record) at its IP and wait: setup
 # finishes unattended. SSH in as ADMIN_USER for the agents' sign-ins; the
 # login message lists them.
-#   hostname        the machine's name, e.g. buzz
+#   hostname        the machine's name, e.g. buzz (a space after the colon)
 #   ADMIN_USER      your user on the server, e.g. upn
-#   SSH_PUBLIC_KEY  that user's public key, e.g. ssh-ed25519 AAAA... (in quotes)
+#   SSH_PUBLIC_KEY  the whole line of that user's .pub file, in quotes,
+#                   e.g. "ssh-ed25519 AAAA... comment"
 #   BUZZ_DOMAIN     the community's domain, e.g. buzz.example.org
 #   OWNER_NPUB      the owner's public key, npub1... (nak key generate)
 # Plain ASCII only: some providers' recipe checks refuse anything else.
