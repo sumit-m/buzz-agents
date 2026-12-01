@@ -31,9 +31,15 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 
 ## A new VPS, from GitHub
 
-Every build comes from the latest GitHub release of each repository (sumit-m:
-buzz, buzz-web, buzz-agents, mage-agent, mage-cli, grok-imagine-agent,
-grok-imagine-cli); keys and secrets are made on the server. Nothing comes
+Every build comes from the latest GitHub release of five repositories
+(sumit-m: buzz, buzz-web, buzz-agents, mage-agent, grok-imagine-agent; an
+agent's release carries its CLI, built from mage-cli or grok-imagine-cli,
+whose release workflow rebuilds the agent through the `RELEASE_TOKEN`
+secret: a fine-grained token, Contents read and write on those four
+repositories, set in mage-agent, mage-cli and grok-imagine-cli, which also
+lets mage-agent read a private mage-cli). An agent's repository that isn't
+public is skipped, and that agent stays without it. Keys and secrets are
+made on the server. Nothing comes
 from a dev machine.
 
 1. Make the owner's key once, on any machine, and keep the nsec in a password
