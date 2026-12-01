@@ -9,10 +9,11 @@
 #                             run it again to resume after a failure.
 #   buzz-server update        each repository's latest release, restarting
 #                             only what changed
-#   buzz-server sign-in <agent>  signs the agent in, then starts it (an
-#                             agent stays down until then); for a Claude
-#                             agent it takes a long-lived token (from
-#                             `claude setup-token`) for every Claude agent
+#   buzz-server sign-in [--new-token] <agent>  signs the agent in and starts
+#                             it (an agent stays down until then). Claude
+#                             agents share one token (`claude setup-token`):
+#                             the first asks for it, the rest reuse it;
+#                             --new-token replaces it for all of them
 #   buzz-server status        setup's state and the sign-ins still to do
 #
 # Setup's steps, each safe to run again: fetch, image, dns, env, stack,
@@ -359,11 +360,21 @@ for a in config.get("agent", []):
 EOF
 }
 
+# put_token <token> <Unix user>: the agent's claude-token, never echoed.
+put_token() {
+  printf '%s\n' "$1" | sudo sh -c "umask 077; cat > '$homes/$2/claude-token.new' &&
+    chown '$2:buzz-agents-admin' '$homes/$2/claude-token.new' &&
+    chmod 640 '$homes/$2/claude-token.new' &&
+    mv '$homes/$2/claude-token.new' '$homes/$2/claude-token'"
+}
+
 sign_in() {
-  local wanted="${1:?usage: buzz-server sign-in <agent>}" name user harness command missing found="" token entry
-  local claude=() started
+  local renew=""
+  [[ "${1:-}" == --new-token ]] && { renew=1; shift; }
+  local wanted="${1:?usage: buzz-server sign-in [--new-token] <agent>}" name user harness command missing found="" token entry
+  local signed=() started
   while IFS=$'\x1f' read -r name user harness command missing; do
-    [[ "$harness" == claude ]] && claude+=("$name:$user")
+    [[ "$harness" == claude && -z "$missing" ]] && signed+=("$name:$user")
     [[ "$name" == "$wanted" ]] && found="$user $harness $command"
   done < <(agent_info)
   [[ -n "$found" ]] || die "no agent '$wanted' in /etc/buzz-agents/agents.toml"
@@ -371,19 +382,27 @@ sign_in() {
   started=("$wanted")
   case "$harness" in
     claude)
-      read -rsp "Claude token, for every Claude agent (from \`claude setup-token\`; Enter skips): " token
-      echo
-      [[ -n "$token" ]] || { log "skipped"; return; }
-      [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
-      started=()
-      for entry in "${claude[@]}"; do
-        name="${entry%%:*}" user="${entry#*:}"
-        printf '%s\n' "$token" | sudo sh -c "umask 077; cat > '$homes/$user/claude-token.new' &&
-          chown '$user:buzz-agents-admin' '$homes/$user/claude-token.new' &&
-          chmod 640 '$homes/$user/claude-token.new' &&
-          mv '$homes/$user/claude-token.new' '$homes/$user/claude-token'"
-        started+=("$name")
-      done
+      # One token serves every Claude agent: the first sign-in asks for it,
+      # later ones reuse it. --new-token replaces it for every Claude agent
+      # that has one.
+      if [[ -z "$renew" && ${#signed[@]} -gt 0 ]]; then
+        entry="${signed[0]}"
+        token="$(sudo cat "$homes/${entry#*:}/claude-token")"
+        log "using the Claude token ${entry%%:*} has"
+      else
+        read -rsp "Claude token (from \`claude setup-token\`; Enter skips): " token
+        echo
+        [[ -n "$token" ]] || { log "skipped"; return; }
+        [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
+      fi
+      put_token "$token" "$user"
+      if [[ -n "$renew" ]]; then
+        for entry in "${signed[@]}"; do
+          [[ "${entry%%:*}" == "$wanted" ]] && continue
+          put_token "$token" "${entry#*:}"
+          started+=("${entry%%:*}")
+        done
+      fi
       ;;
     mage)
       read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
@@ -433,7 +452,12 @@ signins() {
     if [[ "$harness" == claude ]]; then claude+=("$name"); else todo+=("  buzz-server sign-in $name"); fi
   done < <(agent_info)
   if ((${#claude[@]})); then
-    todo=("  buzz-server sign-in ${claude[0]}   (one token for ${claude[*]}; none yet? make one: $claude_cli setup-token)" "${todo[@]}")
+    local hint=()
+    for name in "${claude[@]}"; do
+      hint+=("  buzz-server sign-in $name")
+    done
+    hint[0]+="   (Claude: the first asks for your token, the rest reuse it; none yet? make one: $claude_cli setup-token)"
+    todo=("${hint[@]}" "${todo[@]}")
   fi
   if ((${#todo[@]})); then
     echo "Sign in the agents (each starts once signed in):"
@@ -457,7 +481,7 @@ status() {
 case "${1:-}" in
   setup) setup ;;
   update) update ;;
-  sign-in) sign_in "${2:-}" ;;
+  sign-in) shift; sign_in "$@" ;;
   status) status ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
