@@ -1,0 +1,40 @@
+# Builds the Linux x86_64 release a Buzz server installs (server/vps: it
+# takes the latest release): the repository's files in their own layout,
+# with target/release/buzz-agents. Cut one by pushing a server-<date> tag
+# (server/release.sh tags every repo).
+name: Release
+
+on:
+  push:
+    tags: ["server-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Its glibc (24.04) runs on the server's Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: buzz-agents
+      # The buzz-* crates come from the sumit-m/buzz checkout beside it.
+      - uses: actions/checkout@v4
+        with:
+          repository: sumit-m/buzz
+          path: buzz
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked
+        working-directory: buzz-agents
+      - name: Package
+        working-directory: buzz-agents
+        run: |
+          { git ls-files; echo target/release/buzz-agents; } > ../files
+          tar -czf ../buzz-agents-linux-x86_64.tar.gz -T ../files
+          cd .. && sha256sum buzz-agents-linux-x86_64.tar.gz > SHA256SUMS
+      - name: Publish
+        working-directory: buzz-agents
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ../buzz-agents-linux-x86_64.tar.gz ../SHA256SUMS --title "$GITHUB_REF_NAME" --notes "Linux x86_64 build of $GITHUB_SHA, with sumit-m/buzz main."
