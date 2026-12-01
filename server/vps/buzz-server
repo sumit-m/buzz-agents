@@ -262,12 +262,25 @@ backups() {
   "$src/buzz-agents/server/backup.sh" --init
 }
 
+# A fetch that brought a new buzz-agents brought a new copy of this script:
+# the rest runs from it (bash keeps running the file it started with).
+rerun_if_new() {
+  if [[ " $1 " == *" buzz-agents "* ]]; then
+    log "continuing with the new buzz-server"
+    BUZZ_SERVER_FETCHED="$1" exec "$src/buzz-agents/server/vps/buzz-server" "$2"
+  fi
+}
+
 setup() {
   load_setup
   local step
-  for step in fetch image dns env_file stack agents repofiles timers backups; do
+  if [[ -z "${BUZZ_SERVER_FETCHED+set}" ]]; then
+    mark fetch
+    rerun_if_new "$(fetch)" setup
+  fi
+  for step in image dns env_file stack agents repofiles timers backups; do
     mark "$step"
-    if [[ $step == fetch ]]; then fetch >/dev/null; else "$step"; fi
+    "$step"
   done
   mark 'done'
   sudo touch "$state/setup-done"
@@ -286,7 +299,13 @@ caddy_current() {
 update() {
   [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] || die "setup hasn't finished; run: buzz-server setup"
   local changed image running
-  changed=" $(fetch) "
+  if [[ -n "${BUZZ_SERVER_FETCHED+set}" ]]; then
+    changed=" $BUZZ_SERVER_FETCHED "
+  else
+    changed="$(fetch)"
+    rerun_if_new "$changed" update
+    changed=" $changed "
+  fi
   [[ "$changed" == "  " ]] && { log "every repository is at its latest release"; return; }
   log "changed:$changed"
   if [[ "$changed" == *" buzz "* ]]; then
