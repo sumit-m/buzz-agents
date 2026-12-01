@@ -103,7 +103,9 @@ log "packages"
 # lock; wait for it rather than fail.
 apt_get() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 apt_get update -q
-apt_get -q -y upgrade
+# full-upgrade: a new kernel needs new packages, which plain upgrade keeps
+# back; first boot's reboot then starts the server on it.
+apt_get -q -y full-upgrade
 apt_get -q -y install --no-install-recommends \
   ca-certificates curl git jq rsync restic build-essential pkg-config \
   ufw fail2ban python3-systemd unattended-upgrades \
