@@ -5,7 +5,8 @@
 # From the recipe (cloud-init.sh): first-boot.sh runs it from buzz-agents'
 # latest release. On a bare VPS, as root:
 #   bash bootstrap.sh <user> "<ssh public key>"
-# Block storage attached later (Euronodes adds it only after ordering):
+# Block storage attached later (Euronodes adds it only after ordering;
+# `buzz-server backup-disk` runs this):
 #   sudo bash ~<user>/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>
 # runs the disk step alone, moving any backups already in /mnt/backup onto it.
 #
@@ -77,6 +78,14 @@ backup_disk() {
     log "moving the backups in /mnt/backup onto $backup"
     install -d /mnt/buzz-backup-new
     mount "$backup" /mnt/buzz-backup-new
+    # A disk moved from another server keeps that server's repository
+    # unless it was wiped (buzz-server wipe); never merge two.
+    if [[ -e /mnt/buzz-backup-new/buzz/restic && -e /mnt/backup/buzz/restic ]]; then
+      umount /mnt/buzz-backup-new
+      rmdir /mnt/buzz-backup-new
+      echo "bootstrap: $backup holds another server's backups (buzz/restic); move them off or wipe it first" >&2
+      exit 1
+    fi
     rsync -aHAX /mnt/backup/ /mnt/buzz-backup-new/
     umount /mnt/buzz-backup-new
     rmdir /mnt/buzz-backup-new

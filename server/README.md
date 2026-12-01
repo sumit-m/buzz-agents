@@ -71,7 +71,11 @@ from a dev machine.
 4. SSH in: the login message (`buzz-server status`) shows the data
    volume's passphrase and the restic password: copy both into a password
    manager, then `buzz-server saved` (it asks for the passphrase back, then
-   shreds it from the server). It also lists the sign-ins left.
+   shreds it from the server). Then it suggests the backup disk (optional,
+   now or later): attach a block storage volume in the provider's panel,
+   then `buzz-server backup-disk` formats it, moves the backups onto it and
+   mounts it at `/mnt/backup` at every boot. It also lists the sign-ins
+   left.
    Agents stay down until signed in; `buzz-server sign-in <agent>` signs one
    in and starts it (only that one): the first Claude agent asks for a
    long-lived token from `claude setup-token` (pasted, not echoed) and the
@@ -82,9 +86,9 @@ from a dev machine.
 5. Open the site, Welcome → I'm already a member, and paste the owner's nsec.
 
 A step that fails stops setup with the reason in the log and the login
-message; fix it and run `buzz-server setup` again. Block storage added later
-(Euronodes attaches it only after ordering):
-`sudo bash ~/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>`.
+message; fix it and run `buzz-server setup` again. A backup disk that
+another server used is refused while it still holds that server's
+backups (`buzz-server wipe` on that server deletes them).
 
 **The data volume:** everything Buzz keeps (Docker's data with the stack's
 volumes, the agents' homes, keys and sign-ins, Folders, the Dashboard's

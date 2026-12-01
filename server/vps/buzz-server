@@ -23,6 +23,9 @@
 #                             and the restic password into a password
 #                             manager: checks the passphrase, then shreds
 #                             it from this server
+#   buzz-server backup-disk   after attaching a block storage volume: formats
+#                             it and moves the backups onto it (optional;
+#                             they're on the main disk until then)
 #   buzz-server reboot        reboots (for updates); unlock afterwards
 #   buzz-server grow          enlarges the data volume to the disk's free
 #                             space (after a disk upgrade), live
@@ -835,6 +838,28 @@ to_save() {
   echo "Save these in a password manager:"
   printf '%s\n' "${lines[@]}"
   echo "  then run: buzz-server saved"
+  return 1
+}
+
+# Once the secrets are saved: the backups on a disk of their own, optional.
+disk_hint() {
+  mountpoint -q /mnt/backup && return 0
+  echo "Backups are on the server's own disk. Optional: attach a block storage volume in your provider's panel,"
+  echo "  then: buzz-server backup-disk (formats it and moves the backups onto it)"
+}
+
+# backup-disk: an attached empty disk (or one a wipe left) becomes
+# /mnt/backup, the backups moved onto it (bootstrap.sh --backup-disk).
+backup_disk() {
+  if mountpoint -q /mnt/backup; then
+    log "the backups already have their own disk: $(findmnt -no SOURCE /mnt/backup) at /mnt/backup"
+    return
+  fi
+  systemctl is-active -q buzz-backup.service && die "a backup is running; try again once it's done"
+  sudo bash "$src/buzz-agents/server/vps/bootstrap.sh" --backup-disk "$USER" || die "the backup disk isn't set up (see above)"
+  mountpoint -q /mnt/backup ||
+    die "no empty disk found; attach a block storage volume in your provider's panel, then run this again"
+  log "backups now go to $(findmnt -no SOURCE /mnt/backup), mounted at /mnt/backup at every boot"
 }
 
 status() {
@@ -844,7 +869,7 @@ status() {
     return 0
   fi
   [[ -f /run/reboot-required ]] && echo "A reboot is needed (updates): buzz-server reboot, then buzz-server unlock"
-  to_save
+  if to_save && [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]]; then disk_hint; fi
   [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] && signins
   return 0
 }
@@ -930,6 +955,7 @@ case "${1:-}" in
   status) status ;;
   unlock) unlock ;;
   saved) saved ;;
+  backup-disk) backup_disk ;;
   reboot) reboot_server ;;
   grow) grow ;;
   wipe) wipe ;;
