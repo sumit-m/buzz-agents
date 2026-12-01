@@ -77,13 +77,19 @@ message; fix it and run `buzz-server setup` again. Block storage added later
 (Euronodes attaches it only after ordering):
 `sudo bash ~/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>`.
 
-**Releases:** each repository's release workflow builds Linux x86_64 on a
-`server-*` tag; `server/release.sh [repo...]` tags the head of each one on
-GitHub (push first). **Updates:** `buzz-server update` on the server takes
-each repository's latest release and restarts only what changed (the relay
-when its image changed, agents whose binaries changed, Caddy when its
-Caddyfile changed, the repository server). Keys, sign-ins, the `.env` and
-`agents.toml` stay as they are.
+**Releases:** each repository's release workflow builds Linux x86_64 on
+every push to its default branch (a newer push cancels an older build; the
+newest 10 releases stay), and on a `server-*` tag (`server/release.sh
+[repo...]` tags the head of each one, to rebuild without a change).
+**Updates:** push, then run `buzz-server update` on the server. It waits
+while any repository's latest commit is still building (up to 45 minutes,
+then it stops with nothing changed and names the build to look at;
+`--now` takes what's released), then takes each repository's latest
+release and restarts only what changed (the relay when its image changed,
+agents whose binaries changed, Caddy when its Caddyfile changed, the
+repository server). Keys, sign-ins, the `.env` and `agents.toml` stay as
+they are. github.com can serve the previous "latest" for a minute after a
+release; run it again if it finds nothing new.
 
 ### From a dev machine (deploy.sh)
 
