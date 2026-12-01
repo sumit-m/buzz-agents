@@ -63,8 +63,11 @@ fetch() {
   local repo tag have tmp asset changed=()
   sudo install -d -o "$USER" "$state/releases"
   for repo in "${repos[@]}"; do
-    tag="$(curl -fsSL --retry 3 "https://api.github.com/repos/$owner_repo/$repo/releases/latest" | jq -r .tag_name)"
-    [[ -n "$tag" && "$tag" != null ]] || die "$owner_repo/$repo has no release"
+    # The latest release's tag from where github.com redirects (the API
+    # allows 60 unauthenticated calls an hour, and caches for a minute).
+    tag="$(curl -fsSI --retry 3 "https://github.com/$owner_repo/$repo/releases/latest" |
+      awk 'tolower($1) == "location:" {n = split($2, p, "/"); print p[n]}' | tr -d '\r')"
+    [[ "$tag" =~ ^server- ]] || die "$owner_repo/$repo has no release"
     have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
     [[ "$have" == "$tag" ]] && continue
     asset="${assets[$repo]}"
