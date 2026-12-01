@@ -15,14 +15,24 @@
 #                             agents share one token (`claude setup-token`):
 #                             the first asks for it, the rest reuse it;
 #                             --new-token replaces it for all of them
-#   buzz-server status        setup's state and the sign-ins still to do
-#   buzz-server wipe          before deleting the server: shreds every key,
-#                             token and secret, deletes all data and backups
+#   buzz-server status        setup's state, what to save and the sign-ins
+#                             still to do (the login message)
+#   buzz-server unlock        after a boot: opens the encrypted data volume
+#                             (asks for its passphrase) and starts Buzz
+#   buzz-server saved         after copying the data volume's passphrase
+#                             and the restic password into a password
+#                             manager: checks the passphrase, then shreds
+#                             it from this server
+#   buzz-server reboot        reboots (for updates); unlock afterwards
+#   buzz-server grow          enlarges the data volume to the disk's free
+#                             space (after a disk upgrade), live
+#   buzz-server wipe          before deleting the server: erases the data
+#                             volume and shreds every key, token and secret
 #   buzz-server help          this list
 #
-# Setup's steps, each safe to run again: fetch, image, dns, env, stack,
-# agents, repofiles, timers, backups. Log: /var/log/buzz-setup.log when run
-# by the unit. State: /var/lib/buzz-server.
+# Setup's steps, each safe to run again: fetch, volume, image, dns, env,
+# stack, agents, repofiles, timers, backups. Log: /var/log/buzz-setup.log
+# when run by the unit. State: /var/lib/buzz-server.
 set -euo pipefail
 
 owner_repo="${BUZZ_GITHUB_OWNER:-sumit-m}"
@@ -48,6 +58,34 @@ repos=(buzz buzz-web buzz-agents mage-agent grok-imagine-agent)
 # The server needs these; an agent's repository that isn't public is
 # skipped: that agent stays without it.
 required=(buzz buzz-web buzz-agents)
+
+# The encrypted data volume: a sparse file with LUKS2 and ext4, whose
+# passphrase stays on this server only until `buzz-server saved`. Every path
+# Buzz keeps data in is bound from it, so a copy of the disk (a provider's
+# archive or snapshot) holds nothing readable.
+data_img="$state/data.img"
+data_pass="$state/data-passphrase"
+data_name=buzz-data
+data_dev="/dev/mapper/$data_name"
+data_mnt=/srv/buzz-data
+data_reserve=$((10 * 1024 ** 3))
+data_paths=(
+  /var/lib/docker /var/lib/containerd
+  /var/lib/buzz-agents /etc/buzz-agents
+  /srv/buzz-folders /var/lib/buzz-folders
+  /var/lib/buzz-admin /var/cache/buzz-admin
+  /var/cache/buzz-repo-files /etc/buzz-repo-files
+  "$HOME/.config/buzz-server"
+)
+# Skipped while the volume is closed (a drop-in each), so nothing writes to
+# the plain disk beneath the paths.
+gated_units=(
+  containerd.service docker.service docker.socket
+  buzz-agent@.service buzz-agents-api.service buzz-agents-api.socket
+  buzz-repo-files.service buzz-repo-files.socket
+  buzz-admin-collect.service buzz-admin-job.service buzz-backup.service
+)
+gated_user_units=(buzz-cleanup.service buzz-health.service buzz-health-report.service)
 
 log() { echo "buzz-server: $*"; }
 die() { echo "buzz-server: $*" >&2; exit 1; }
@@ -161,6 +199,225 @@ fetch() {
   done
   sudo ln -sf "$src/buzz-agents/server/vps/buzz-server" /usr/local/bin/buzz-server
   echo "${changed[*]}"
+}
+
+has_volume() { [[ -f "$data_img" ]]; }
+unlocked() { mountpoint -q "$data_mnt"; }
+require_unlocked() {
+  if has_volume && ! unlocked; then die "the server is locked; run: buzz-server unlock"; fi
+}
+
+# The passphrase from the file setup left (until `saved`), else asked for.
+# Printed without a newline, as cryptsetup's --key-file=- reads it.
+passphrase() {
+  local pass
+  if sudo test -f "$data_pass"; then
+    sudo cat "$data_pass"
+    return
+  fi
+  { read -rsp "Data volume passphrase: " pass </dev/tty; } 2>/dev/null ||
+    die "the server is locked, and there's no terminal to ask for its passphrase: buzz-server unlock"
+  echo >/dev/tty
+  [[ -n "$pass" ]] || die "no passphrase"
+  printf '%s' "$pass"
+}
+
+# A new volume: the disk's free space less data_reserve, sparse, so it
+# takes real space only as data is written.
+create_volume() {
+  local avail size pass
+  sudo install -d "$state"
+  avail="$(df --output=avail -B1 "$state" | tail -1)"
+  size=$((avail - data_reserve))
+  ((size >= 5 * 1024 ** 3)) || die "too little free disk for the data volume ($((avail / 1024 ** 3)) GB free)"
+  command -v cryptsetup >/dev/null || sudo apt-get -o DPkg::Lock::Timeout=600 -q -y install cryptsetup-bin >/dev/null
+  pass="$(openssl rand -hex 16 | sed 's/.\{4\}/&-/g; s/-$//')"
+  # Kept first, so the volume is never without it.
+  printf '%s' "$pass" | sudo sh -c "umask 077; cat > '$data_pass'"
+  sudo truncate -s "$size" "$data_img"
+  sudo chmod 600 "$data_img"
+  printf '%s' "$pass" | sudo cryptsetup luksFormat --batch-mode --type luks2 --label "$data_name" --key-file=- "$data_img"
+  printf '%s' "$pass" | sudo cryptsetup open --allow-discards --key-file=- "$data_img" "$data_name"
+  sudo mkfs.ext4 -q -m 1 -L "$data_name" "$data_dev"
+  sudo install -d -m 755 "$data_mnt"
+  sudo mount -o noatime "$data_dev" "$data_mnt"
+  log "data volume: $((size / 1024 ** 3)) GB at most, encrypted, at $data_mnt"
+}
+
+# open_volume: opens and mounts the volume, then binds the data paths.
+open_volume() {
+  local pass
+  if ! unlocked; then
+    if [[ ! -e "$data_dev" ]]; then
+      pass="$(passphrase)"
+      printf '%s' "$pass" | sudo cryptsetup open --allow-discards --key-file=- "$data_img" "$data_name" ||
+        die "that passphrase doesn't open the data volume"
+    fi
+    sudo install -d -m 755 "$data_mnt"
+    sudo mount -o noatime "$data_dev" "$data_mnt"
+  fi
+  bind_data
+}
+
+# Each data path bound from the volume. The volume is for a new server:
+# Docker's and containerd's state from bootstrap (no images, no volumes)
+# is dropped, and any other path that already holds data stops setup.
+bind_data() {
+  local path inside
+  for path in "${data_paths[@]}"; do
+    mountpoint -q "$path" && continue
+    inside="$data_mnt$path"
+    if [[ "$path" == "$HOME"/* ]]; then
+      mkdir -p "$path"
+      sudo test -d "$inside" || sudo install -d -o "$USER" -g "$USER" -m 700 "$inside"
+    else
+      sudo mkdir -p "$path" "$inside"
+    fi
+    if [[ -n "$(sudo find "$path" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+      case "$path" in
+        /var/lib/docker | /var/lib/containerd)
+          sudo systemctl stop docker.socket docker.service containerd.service
+          sudo find "$path" -mindepth 1 -delete
+          ;;
+        *) die "$path already holds data; the data volume is made on a new server only" ;;
+      esac
+    fi
+    sudo mount --bind "$inside" "$path"
+  done
+}
+
+# Drop-ins that skip Buzz's units while the volume is closed.
+write_gates() {
+  local unit dir text
+  text="$(printf '%s\n' "# Written by buzz-server: runs only while the data volume is open (buzz-server unlock)." \
+    "[Unit]" "ConditionPathIsMountPoint=$data_mnt")"
+  for unit in "${gated_units[@]}"; do
+    dir="/etc/systemd/system/$unit.d"
+    sudo install -d "$dir"
+    printf '%s\n' "$text" | sudo tee "$dir/50-buzz-data.conf" >/dev/null
+  done
+  sudo systemctl daemon-reload
+  for unit in "${gated_user_units[@]}"; do
+    dir="$HOME/.config/systemd/user/$unit.d"
+    install -d "$dir"
+    printf '%s\n' "$text" >"$dir/50-buzz-data.conf"
+  done
+  if [[ -S "/run/user/$(id -u)/bus" ]]; then
+    XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user daemon-reload
+  fi
+}
+
+# Where memory could reach the plain disk: swap, with a new random key each
+# boot, and /tmp, in memory. Reboots by hand: each needs an unlock.
+harden_disk() {
+  if [[ -f /swapfile ]] && ! grep -q '^cryptswap ' /etc/crypttab 2>/dev/null; then
+    sudo swapoff /swapfile 2>/dev/null || true
+    echo "cryptswap /swapfile /dev/urandom swap,cipher=aes-xts-plain64,size=512,nofail" | sudo tee -a /etc/crypttab >/dev/null
+    sudo sed -i 's|^/swapfile .*|/dev/mapper/cryptswap none swap sw,nofail 0 0|' /etc/fstab
+    sudo systemctl daemon-reload
+    sudo systemctl start dev-mapper-cryptswap.swap || log "encrypted swap starts at the next boot"
+    log "swap: encrypted, a new key each boot"
+  fi
+  if [[ "$(findmnt -no FSTYPE /tmp)" != tmpfs ]]; then
+    grep -q '^tmpfs /tmp ' /etc/fstab ||
+      echo 'tmpfs /tmp tmpfs mode=1777,nosuid,nodev,size=50% 0 0' | sudo tee -a /etc/fstab >/dev/null
+    sudo systemctl daemon-reload
+    sudo mount /tmp
+    log "/tmp: in memory"
+  fi
+  printf '%s\n' "// Written by buzz-server: a reboot locks the data volume, so reboots are by hand (buzz-server reboot)." \
+    'Unattended-Upgrade::Automatic-Reboot "false";' | sudo tee /etc/apt/apt.conf.d/53buzz-no-reboot >/dev/null
+}
+
+# volume: the encrypted data volume, made on a new server, opened from the
+# saved passphrase after a reboot during setup.
+volume() {
+  log "data volume"
+  has_volume || create_volume
+  write_gates
+  open_volume
+  harden_disk
+  sudo systemctl start containerd.service docker.socket docker.service
+}
+
+stop_buzz() {
+  local unit
+  for unit in buzz-agents.target 'buzz-agent@*' buzz-agents-api.socket buzz-agents-api.service \
+    buzz-repo-files.socket buzz-repo-files.service buzz-admin-collect.timer buzz-admin-collect.service \
+    docker.socket docker.service containerd.service; do
+    sudo systemctl stop "$unit" 2>/dev/null || true
+  done
+}
+
+# What the gates skipped at boot: the sockets before Docker, whose Caddy
+# mounts their folders, then the agents.
+start_buzz() {
+  local unit
+  for unit in buzz-agents-api.socket buzz-repo-files.socket; do
+    systemctl is-enabled -q "$unit" 2>/dev/null && sudo systemctl start "$unit"
+  done
+  sudo systemctl start containerd.service docker.socket docker.service
+  if systemctl is-enabled -q buzz-admin-collect.timer 2>/dev/null; then
+    sudo systemctl restart buzz-admin-collect.timer
+    sudo systemctl start --no-block buzz-admin-collect.service
+  fi
+  systemctl is-enabled -q buzz-agents.target 2>/dev/null && sudo systemctl restart buzz-agents.target
+  return 0
+}
+
+unlock() {
+  has_volume || die "this server has no data volume"
+  if unlocked; then
+    log "already unlocked"
+  else
+    open_volume
+    log "unlocked"
+  fi
+  start_buzz
+  log "Buzz started; the site is back once the stack is up (a minute)"
+}
+
+# saved: the passphrase is in a password manager, shown by typing it back.
+saved() {
+  local pass
+  if sudo test -f "$data_pass"; then
+    read -rsp "Type the data volume passphrase from your password manager: " pass
+    echo
+    printf '%s' "$pass" | sudo cryptsetup open --test-passphrase --key-file=- "$data_img" ||
+      die "that isn't the passphrase; nothing shredded"
+    sudo shred -u "$data_pass"
+    log "the data volume passphrase is shredded from this server: only your password manager has it"
+  fi
+  if [[ -f "$HOME/.config/buzz-server/restic-password" ]]; then
+    touch "$HOME/.config/buzz-server/restic-password-saved"
+    log "restic password: marked saved (it stays here: backups need it)"
+  fi
+}
+
+reboot_server() {
+  if has_volume; then
+    log "rebooting; Buzz stays down until you SSH in and run: buzz-server unlock"
+  fi
+  sudo systemctl reboot
+}
+
+# grow: the volume up to the disk's free space less data_reserve.
+grow() {
+  has_volume || die "this server has no data volume"
+  require_unlocked
+  local size used avail target loop pass out
+  size="$(sudo stat -c %s "$data_img")"
+  used="$(sudo du -B1 "$data_img" | cut -f1)"
+  avail="$(df --output=avail -B1 "$state" | tail -1)"
+  target=$((used + avail - data_reserve))
+  ((target > size + 1024 ** 3)) || die "no room to grow: $((size / 1024 ** 3)) GB now, $((avail / 1024 ** 3)) GB free on the disk"
+  sudo truncate -s "$target" "$data_img"
+  loop="$(sudo cryptsetup status "$data_name" | awk '$1 == "device:" {print $2}')"
+  sudo losetup -c "$loop"
+  pass="$(passphrase)"
+  printf '%s' "$pass" | sudo cryptsetup resize --key-file=- "$data_name"
+  out="$(sudo resize2fs "$data_dev" 2>&1)" || { echo "$out" >&2; die "resize2fs failed"; }
+  log "data volume: $((size / 1024 ** 3)) -> $((target / 1024 ** 3)) GB"
 }
 
 relay_image() { cat "$src/buzz/relay-image.txt"; }
@@ -352,7 +609,7 @@ setup() {
     mark fetch
     rerun_if_new "$(fetch)" setup
   fi
-  for step in image dns env_file stack agents repofiles timers backups; do
+  for step in volume image dns env_file stack agents repofiles timers backups; do
     mark "$step"
     "$step"
   done
@@ -372,6 +629,7 @@ caddy_current() {
 
 update() {
   [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] || die "setup hasn't finished; run: buzz-server setup"
+  require_unlocked
   local changed image running
   if [[ -n "${BUZZ_SERVER_FETCHED+set}" ]]; then
     changed=" $BUZZ_SERVER_FETCHED "
@@ -441,6 +699,7 @@ put_token() {
 sign_in() {
   local renew=""
   [[ "${1:-}" == --new-token ]] && { renew=1; shift; }
+  require_unlocked
   local wanted="${1:?usage: buzz-server sign-in [--new-token] <agent>}" name user harness command missing found="" token entry
   local signed=() started
   while IFS=$'\x1f' read -r name user harness command missing; do
@@ -538,16 +797,51 @@ signins() {
   else
     echo "Every agent is signed in."
   fi
-  if [[ -f "$HOME/.config/buzz-server/restic-password" && ! -f "$HOME/.config/buzz-server/restic-password-saved" ]]; then
-    echo "Backups: copy the restic password (cat ~/.config/buzz-server/restic-password) into a password manager,"
-    echo "  then: touch ~/.config/buzz-server/restic-password-saved"
+}
+
+# The secrets only a password manager should keep, shown until `saved`.
+to_save() {
+  local restic="$HOME/.config/buzz-server/restic-password" lines=()
+  if sudo test -f "$data_pass"; then
+    lines+=("  data volume passphrase:  $(sudo cat "$data_pass")"
+      "    (opens Buzz's data after each boot; without it, only the backups can bring it back)")
   fi
+  if [[ -f "$restic" && ! -f "$restic-saved" ]]; then
+    lines+=("  restic password:         $(cat "$restic")" "    (reads the backups)")
+  fi
+  ((${#lines[@]})) || return 0
+  echo "Save these in a password manager:"
+  printf '%s\n' "${lines[@]}"
+  echo "  then run: buzz-server saved"
 }
 
 status() {
   echo "Buzz server: $(status_line)"
+  if has_volume && ! unlocked; then
+    echo "LOCKED: Buzz is down since the boot. Unlock: buzz-server unlock"
+    return 0
+  fi
+  [[ -f /run/reboot-required ]] && echo "A reboot is needed (updates): buzz-server reboot, then buzz-server unlock"
+  to_save
   [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] && signins
   return 0
+}
+
+# The data volume gone for good: its key slots erased first (instant; a
+# copy of the disk, wiped or not, can't be opened), then the file and the
+# passphrase.
+erase_volume() {
+  local path i
+  for ((i = ${#data_paths[@]} - 1; i >= 0; i--)); do
+    path="${data_paths[i]}"
+    mountpoint -q "$path" && sudo umount -l "$path"
+  done
+  unlocked && sudo umount -l "$data_mnt"
+  [[ -e "$data_dev" ]] && { sudo cryptsetup close "$data_name" || sudo cryptsetup close --deferred "$data_name"; }
+  sudo cryptsetup erase --batch-mode "$data_img"
+  sudo rm -f "$data_img"
+  sudo test -f "$data_pass" && sudo shred -u "$data_pass"
+  log "data volume erased"
 }
 
 # Before a server is deleted: a provider may keep a deleted VM's disk (Euronodes
@@ -563,14 +857,20 @@ wipe() {
   echo "backups, agents' keys and sign-ins. Nothing can be restored afterwards."
   read -rp "Type $domain to wipe it: " answer
   [[ "$answer" == "$domain" ]] || die "not wiped"
-  backup_dir="$(grep -m1 '^BACKUP_DIR=' "$server_env" 2>/dev/null | cut -d= -f2)"
+  backup_dir="$(grep -m1 '^BACKUP_DIR=' "$server_env" 2>/dev/null | cut -d= -f2 || true)"
+  backup_dir="${backup_dir:-/mnt/backup/buzz}"
 
   log "stopping everything"
   sudo systemctl disable --now buzz-setup.service buzz-agents.target buzz-agents-api.socket \
     buzz-backup.timer buzz-admin-collect.timer buzz-repo-files.socket 2>/dev/null || true
   sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-repo-files.service 2>/dev/null || true
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user disable --now buzz-cleanup.timer 2>/dev/null || true
-  [[ -f "$server_env" ]] && (cd "$src/buzz-agents" && server/up.sh down -v 2>&1 | tail -1)
+  if has_volume; then
+    stop_buzz
+    erase_volume
+  elif [[ -f "$server_env" ]]; then
+    (cd "$src/buzz-agents" && server/up.sh down -v 2>&1 | tail -1)
+  fi
 
   log "shredding sign-ins, keys and secrets"
   sudo find "$homes" \( -name claude-token -o -name auth.json -o -name config.ini \
@@ -581,8 +881,9 @@ wipe() {
   done
 
   log "deleting the agents' homes, the backups and the stack's data"
-  sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions"
-  [[ -n "$backup_dir" ]] && sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
+  sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions \
+    /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-repo-files/*"
+  sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
   sudo touch "$state/wiped"
 
   # Docker's images are public builds; the rest is searched.
@@ -594,7 +895,7 @@ wipe() {
   log "wiped: no keys, tokens or secrets left; the server can be deleted"
 }
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 case "${1:-}" in
   setup) setup ;;
@@ -604,6 +905,10 @@ case "${1:-}" in
     ;;
   sign-in) shift; sign_in "$@" ;;
   status) status ;;
+  unlock) unlock ;;
+  saved) saved ;;
+  reboot) reboot_server ;;
+  grow) grow ;;
   wipe) wipe ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;

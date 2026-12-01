@@ -14,7 +14,8 @@
 # SSH by key only with no root login; fail2ban on SSH; ufw allowing 22, 80
 # and 443 (the Euronodes panel firewall holds the same rules, and also
 # covers ports Docker publishes past ufw); unattended security updates that
-# reboot at 04:30 UTC when needed, after the 03:30 backup; Docker with
+# reboot at 04:30 UTC when needed, after the 03:30 backup (buzz-server
+# turns that off once it has the data volume); Docker with
 # Compose and Buildx from Ubuntu's archive; git, curl, jq, rsync, restic and
 # build tools; nak (Nostr keys from the terminal, pinned); 4 GB of swap; the journald cap; UTC; and an empty second
 # disk, if one is attached, as /mnt/backup (formatted only when empty).

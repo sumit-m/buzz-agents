@@ -3,7 +3,8 @@
 #   - the relay answers NIP-11 over HTTPS (through Caddy);
 #   - every stack container is running, and healthy where it has a check;
 #   - every agent is running (`buzz-agents status`);
-#   - disk use of the filesystems holding $HOME, the backups and Docker:
+#   - disk use of the filesystems holding $HOME, the backups and Docker
+#     (and a server's data volume):
 #     warning at DISK_WARN % (75), alert at DISK_ALERT % (90).
 # It posts to HEALTH_CHANNEL as the status bot only when the findings change
 # (a new problem, or recovery), so a lasting problem isn't repeated every run.
@@ -25,6 +26,9 @@ agents_bin="${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin}"
 url="${HEALTH_URL:-https://${BUZZ_DOMAIN:-localhost}${CADDY_HTTPS_PORT:+:$CADDY_HTTPS_PORT}}"
 key_file="${HEALTH_KEY:-/etc/buzz-agents/secrets/status.key}"
 backups="${BACKUP_DIR:-$HOME/.local/share/buzz-backups}"
+disks=("$HOME" "$backups")
+# A server's encrypted data volume (server/vps/buzz-server).
+mountpoint -q /srv/buzz-data && disks+=(/srv/buzz-data)
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/buzz-server"
 warn_at="${DISK_WARN:-75}" alert_at="${DISK_ALERT:-90}"
 mkdir -p "$state_dir"
@@ -60,7 +64,7 @@ if [[ "${1:-}" == "--report" ]]; then
   report+="- docker images: $(docker system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images"{print $2}')"$'\n'
   while read -r use target; do
     report+="- disk $target: $use used"$'\n'
-  done < <(df --output=pcent,target "$HOME" "$backups" 2>/dev/null | tail -n +2 | sort -u -k2)
+  done < <(df --output=pcent,target "${disks[@]}" 2>/dev/null | tail -n +2 | sort -u -k2)
   post "$report"
   exit 0
 fi
@@ -106,7 +110,7 @@ while read -r use target; do
   elif ((use >= warn_at)); then
     warnings+=("disk $target is $use% full")
   fi
-done < <(df --output=pcent,target "$HOME" "$backups" 2>/dev/null | tail -n +2 | sort -u -k2)
+done < <(df --output=pcent,target "${disks[@]}" 2>/dev/null | tail -n +2 | sort -u -k2)
 
 findings="$(printf '%s\n' "${problems[@]}" "${warnings[@]}" | sed '/^$/d' | sort)"
 last="$(cat "$state_dir/health.last" 2>/dev/null || true)"

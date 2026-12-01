@@ -61,27 +61,48 @@ from a dev machine.
    rebooting at 04:30 UTC; Docker; nak; 4 GB of swap; the journald cap; UTC;
    an empty second disk as `/mnt/backup`), then starts `buzz-setup.service`,
    which runs `buzz-server setup` until it's done: the latest releases
-   (checked against their SHA256SUMS), the relay image, a wait for the
+   (checked against their SHA256SUMS), the encrypted data volume (below),
+   the relay image, a wait for the
    domain to point here, the server `.env` (secrets made here), the stack and
    Let's Encrypt, the agents (opus, sonnet, fable, grok, mage, imagine from
    [vps/agents.toml.in](vps/agents.toml.in), each with a new key, as
    members), the Grok CLI, the repository server, timers, and the restic
    repository. Log: `/var/log/buzz-setup.log`.
-4. SSH in: the login message (`buzz-server status`) lists the sign-ins left.
+4. SSH in: the login message (`buzz-server status`) shows the data
+   volume's passphrase and the restic password: copy both into a password
+   manager, then `buzz-server saved` (it asks for the passphrase back, then
+   shreds it from the server). It also lists the sign-ins left.
    Agents stay down until signed in; `buzz-server sign-in <agent>` signs one
    in and starts it (only that one): the first Claude agent asks for a
    long-lived token from `claude setup-token` (pasted, not echoed) and the
    others reuse it, so you start just the models your plan has
    (`--new-token` replaces it for all); mage takes a refresh token; grok and
    imagine run their own login. Then turn the
-   agents on in the web app, Settings → Server agents, and copy the restic
-   password into a password manager.
+   agents on in the web app, Settings → Server agents.
 5. Open the site, Welcome → I'm already a member, and paste the owner's nsec.
 
 A step that fails stops setup with the reason in the log and the login
 message; fix it and run `buzz-server setup` again. Block storage added later
 (Euronodes attaches it only after ordering):
 `sudo bash ~/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>`.
+
+**The data volume:** everything Buzz keeps (Docker's data with the stack's
+volumes, the agents' homes, keys and sign-ins, Folders, the Dashboard's
+state, the repository server's clones, the server `.env` and the restic
+password) is on one LUKS2 volume, a sparse file
+(`/var/lib/buzz-server/data.img`, sized to the disk's free space less
+10 GB; it takes space only as data is written), mounted at
+`/srv/buzz-data` and bound at the usual paths. A copy of the disk (a
+provider's archive or snapshot) holds nothing readable; the OS, the
+releases in `~/src` and the restic repository (encrypted with its own
+password) are outside. Swap is encrypted with a new key each boot and
+`/tmp` is in memory. Its passphrase is on the server only until `buzz-server
+saved`, so **after every boot Buzz stays down** (the site too) until you SSH
+in and run `buzz-server unlock`. Unattended upgrades still install
+security updates daily but no longer reboot: the login message and the
+Dashboard say when a reboot is needed; `buzz-server reboot`, then unlock.
+After a disk upgrade, `buzz-server grow` enlarges the volume, live. Losing
+the passphrase means a new server restored from the backups.
 
 **Releases:** each repository's release workflow builds Linux x86_64 on
 every push to its default branch (a newer push cancels an older build; the
@@ -99,11 +120,12 @@ release; run it again if it finds nothing new.
 
 **Deleting a server:** run `buzz-server wipe` first (it asks you to type the
 domain). A provider may keep a deleted VM's disk: Euronodes archives one
-that lived a day or more. It stops everything, shreds the agents' sign-ins
-and keys and the server's secrets, deletes the agents' homes, the stack's
-data and the backups, then checks that nothing token-like is left. Shredded
-blocks may still survive in the provider's storage, so after deleting a
-long-lived server, also revoke its Claude token.
+that lived a day or more. It stops everything, erases the data volume's
+key slots (nothing in it can be opened again, from any copy) and deletes
+it, shreds what's left outside it, deletes the backups, then checks that
+nothing token-like is left. On a server without the volume (deploy.sh),
+shredded blocks may survive in the provider's storage, so after deleting
+one, also revoke its Claude token.
 
 ### From a dev machine (deploy.sh)
 
