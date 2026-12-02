@@ -127,7 +127,7 @@ async fn main() -> Result<()> {
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
         Cmd::Collect => dashboard::collect::collect(&config).await,
-        Cmd::AdminJob => dashboard::jobs::run(&config).await,
+        Cmd::AdminJob => dashboard::jobs::run().await,
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
         Cmd::Folder { command } => {

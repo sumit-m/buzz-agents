@@ -7,10 +7,8 @@
 //! - restore: a snapshot of the community as it is now (before-restore), the
 //!   agents stopped, `restore.sh` (the stack goes down and comes back), the
 //!   agents that ran started again.
-//! - restore-folder: one Folder's files from a snapshot into
-//!   `restored-<date>/` inside it; nothing is overwritten.
 
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -20,10 +18,9 @@ use nix::unistd::{chown, mkfifo, Group, User};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use super::backups::{unix_time, Paths};
+use super::backups::Paths;
 use super::server::{now, read_json, write_json};
 use super::{DOWNLOAD_PIPE, JOB_REQUEST, JOB_STATUS};
-use crate::folders;
 use crate::units::API_USER;
 
 /// How long a download waits for the browser to start reading.
@@ -38,24 +35,16 @@ pub enum Job {
     Restore {
         snapshot: String,
     },
-    RestoreFolder {
-        snapshot: String,
-        community: String,
-        folder: String,
-    },
 }
 
 impl Job {
     pub fn snapshot(&self) -> &str {
         match self {
-            Job::Download { snapshot }
-            | Job::Restore { snapshot }
-            | Job::RestoreFolder { snapshot, .. } => snapshot,
+            Job::Download { snapshot } | Job::Restore { snapshot } => snapshot,
         }
     }
 
-    /// Snapshot IDs are hex; Folder names and communities are checked
-    /// against the Folders list before anything runs.
+    /// Snapshot IDs are hex.
     pub fn validate(&self) -> Result<()> {
         let id = self.snapshot();
         anyhow::ensure!(
@@ -69,12 +58,11 @@ impl Job {
         match self {
             Job::Download { .. } => vec!["Downloading".into()],
             Job::Restore { .. } => vec![
-                "Taking a snapshot of the community as it is now".into(),
+                "Taking a snapshot of everything as it is now".into(),
                 "Stopping Buzz and the agents".into(),
                 "Restoring the data".into(),
                 "Starting Buzz and the agents".into(),
             ],
-            Job::RestoreFolder { .. } => vec!["Restoring the files".into()],
         }
     }
 }
@@ -91,8 +79,6 @@ pub struct Status {
     pub error: Option<String>,
     pub started: u64,
     pub finished: Option<u64>,
-    /// restore-folder: where the files went.
-    pub restored_to: Option<String>,
 }
 
 pub fn report(status: &Status) -> Result<()> {
@@ -137,7 +123,7 @@ async fn as_admin(paths: &Paths, script: &str, args: &[&str], dir: &Path) -> Res
     Ok(())
 }
 
-pub async fn run(config: &crate::config::Config) -> Result<()> {
+pub async fn run() -> Result<()> {
     let job: Job = read_json(&super::path(JOB_REQUEST)).context("no job request")?;
     job.validate()?;
     let paths = paths()?;
@@ -152,13 +138,6 @@ pub async fn run(config: &crate::config::Config) -> Result<()> {
     let result = match &job {
         Job::Download { snapshot } => download(&paths, snapshot).await,
         Job::Restore { snapshot } => restore(&paths, snapshot, &mut status).await,
-        Job::RestoreFolder {
-            snapshot,
-            community,
-            folder,
-        } => restore_folder(config, &paths, snapshot, community, folder)
-            .await
-            .map(|to| status.restored_to = Some(to)),
     };
     status.finished = Some(now());
     match &result {
@@ -315,108 +294,6 @@ pub async fn settle_dead_job() {
     }
 }
 
-/// `restored-2026-11-30`, or with `-2`… when that is taken.
-fn free_name(folder: &Path, day: &str) -> PathBuf {
-    let first = folder.join(format!("restored-{day}"));
-    if !first.exists() {
-        return first;
-    }
-    (2..)
-        .map(|n| folder.join(format!("restored-{day}-{n}")))
-        .find(|p| !p.exists())
-        .expect("a free name")
-}
-
-async fn restore_folder(
-    config: &crate::config::Config,
-    paths: &Paths,
-    snapshot: &str,
-    community: &str,
-    folder: &str,
-) -> Result<String> {
-    let registry = folders::Registry::load(&config.folders)?;
-    anyhow::ensure!(
-        registry
-            .folders
-            .iter()
-            .any(|f| f.community == community && f.name == folder),
-        "no Folder {folder} in {community}"
-    );
-    let root = folders::root();
-    let live = root.join(community).join(folder);
-    let from = format!("{}/{community}/{folder}", root.display());
-    let databases = format!("/staging/sqlite{from}");
-
-    // Read as the admin user into the backup folder, then moved in as root.
-    let work = paths.backup_dir.join("restore-folder");
-    let _ = super::as_admin(&paths.admin, "rm")
-        .arg("-rf")
-        .arg(&work)
-        .status()
-        .await;
-    super::as_admin(&paths.admin, "mkdir")
-        .args(["-p", "-m", "700"])
-        .arg(&work)
-        .status()
-        .await?;
-    let restored = as_admin(
-        paths,
-        "restic.sh",
-        &[
-            "restore",
-            snapshot,
-            "--include",
-            &from,
-            "--include",
-            &databases,
-            "--target",
-            "out",
-        ],
-        &work,
-    )
-    .await;
-    let result = async {
-        restored?;
-        let time = snapshot_day(paths, snapshot)
-            .await
-            .unwrap_or_else(|| "snapshot".into());
-        let target = free_name(&live, &time);
-        let files = work.join("out").join(from.trim_start_matches('/'));
-        anyhow::ensure!(files.is_dir(), "the snapshot has no Folder {folder}");
-        copy_tree(&files, &target)?;
-        let db_copies = work.join("out").join(databases.trim_start_matches('/'));
-        if db_copies.is_dir() {
-            copy_tree(&db_copies, &target)?;
-        }
-        own_like(&live, &target)?;
-        Ok(format!(
-            "{folder}/{}/",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        ))
-    }
-    .await;
-    let _ = super::as_admin(&paths.admin, "rm")
-        .arg("-rf")
-        .arg(&work)
-        .status()
-        .await;
-    result
-}
-
-/// The snapshot's UTC date, `2026-11-30`.
-async fn snapshot_day(paths: &Paths, snapshot: &str) -> Option<String> {
-    let output = super::as_admin(&paths.admin, paths.server.join("restic.sh"))
-        .args(["--no-lock", "snapshots", "--json", snapshot])
-        .current_dir("/")
-        .output()
-        .await
-        .ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let time = unix_time(value.get(0)?.get("time")?.as_str()?)?;
-    let days = time / 86_400;
-    Some(civil_date(days as i64))
-}
-
 /// Days since 1970-01-01 → `YYYY-MM-DD`.
 pub fn civil_date(days: i64) -> String {
     let z = days + 719_468;
@@ -431,48 +308,6 @@ pub fn civil_date(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Copies files and folders (no links), keeping what's already there.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() && !target.exists() {
-            std::fs::copy(entry.path(), &target)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
-        }
-    }
-    Ok(())
-}
-
-/// The Folder's owner and group on everything restored: folders 2770,
-/// files 0660, as the folder server makes them.
-fn own_like(folder: &Path, tree: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(folder)?;
-    let (uid, gid) = (
-        nix::unistd::Uid::from_raw(meta.uid()),
-        nix::unistd::Gid::from_raw(meta.gid()),
-    );
-    fn walk(path: &Path, uid: nix::unistd::Uid, gid: nix::unistd::Gid) -> Result<()> {
-        chown(path, Some(uid), Some(gid))?;
-        let meta = std::fs::symlink_metadata(path)?;
-        if meta.is_dir() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2770))?;
-            for entry in std::fs::read_dir(path)? {
-                walk(&entry?.path(), uid, gid)?;
-            }
-        } else {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
-        }
-        Ok(())
-    }
-    walk(tree, uid, gid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,7 +315,7 @@ mod tests {
     #[test]
     fn jobs_read_and_check_their_requests() {
         let job: Job = serde_json::from_str(
-            r#"{"kind":"restore-folder","snapshot":"b1b5c151","community":"buzz.example.org","folder":"data"}"#,
+            r#"{"kind":"restore","snapshot":"b1b5c151"}"#,
         )
         .unwrap();
         assert!(job.validate().is_ok());
@@ -488,19 +323,5 @@ mod tests {
             serde_json::from_str(r#"{"kind":"restore","snapshot":"latest; rm -rf /"}"#).unwrap();
         assert!(bad.validate().is_err());
         assert_eq!(civil_date(20_422), "2025-11-30");
-    }
-
-    #[test]
-    fn a_restored_folder_never_overwrites() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            free_name(dir.path(), "2026-11-30"),
-            dir.path().join("restored-2026-11-30")
-        );
-        std::fs::create_dir(dir.path().join("restored-2026-11-30")).unwrap();
-        assert_eq!(
-            free_name(dir.path(), "2026-11-30"),
-            dir.path().join("restored-2026-11-30-2")
-        );
     }
 }

@@ -10,7 +10,6 @@
 //!   POST /server-admin/backups/<id>/download            `{"url"}`, single use
 //!   GET  /server-admin/download/<token>                 the archive (tar)
 //!   POST /server-admin/backups/<id>/restore             starts the restore
-//!   POST /server-admin/backups/<id>/restore-folder      `{"folder"}`
 //!   GET  /server-admin/job                              the job's progress
 
 use std::pin::Pin;
@@ -147,6 +146,7 @@ pub async fn respond(
                 "errors": stats.errors,
             });
             if whole {
+                value["communities"] = json!(stats.communities.keys().collect::<Vec<_>>());
                 value["backups"] = json!(stats.backups);
                 value["job"] = json!(read_json::<jobs::Status>(&super::path(JOB_STATUS)));
             }
@@ -211,25 +211,6 @@ pub async fn respond(
                 "restore" => Job::Restore {
                     snapshot: snapshot.id.clone(),
                 },
-                "restore-folder" => {
-                    #[derive(Deserialize)]
-                    struct Which {
-                        folder: String,
-                    }
-                    let Which { folder } = serde_json::from_slice(body)
-                        .map_err(|e| Refused(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
-                    if !community.folders.iter().any(|f| f.0 == folder) {
-                        return Err(refused(
-                            StatusCode::NOT_FOUND,
-                            "No such Folder in this community",
-                        ));
-                    }
-                    Job::RestoreFolder {
-                        snapshot: snapshot.id.clone(),
-                        community: host.to_string(),
-                        folder,
-                    }
-                }
                 _ => return Err(refused(StatusCode::NOT_FOUND, "no such route")),
             };
             start(job.clone()).await?;
