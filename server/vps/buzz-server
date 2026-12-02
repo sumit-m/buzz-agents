@@ -876,7 +876,7 @@ status_bot() {
 wait_https() {
   log "waiting for https://$1 (Let's Encrypt)"
   for _ in $(seq 1 60); do
-    if curl -fsS -o /dev/null --max-time 10 "https://$1/"; then
+    if curl -fs -o /dev/null --max-time 10 "https://$1/"; then
       log "https://$1 answers with a trusted certificate"
       return
     fi

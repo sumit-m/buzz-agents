@@ -72,6 +72,7 @@ pub fn remove(path: &Path, relay: &str) -> Result<Vec<String>> {
         bail!("{host} is the only community; wipe the server instead");
     }
     list.remove(at);
+    list.fmt();
     let mut gone = Vec::new();
     if let Some(agents) = agents(&mut doc) {
         agents.retain(|agent| {
@@ -213,6 +214,9 @@ relay = "wss://buzz.example.org"
         assert_eq!(remove(path, "wss://buzz.example.org").unwrap(), ["opus"]);
         let config = Config::load(path).unwrap();
         assert_eq!(config.communities, ["wss://lab2.example.org"]);
+        assert!(std::fs::read_to_string(path)
+            .unwrap()
+            .contains("communities = [\"wss://lab2.example.org\"]"));
         assert_eq!(config.agents.len(), 1);
         // A copy of a copy, by the name it shows.
         add(path, "wss://lab3.example.org").unwrap();
