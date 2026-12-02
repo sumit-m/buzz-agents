@@ -898,18 +898,23 @@ wait_https() {
 
 setup_done() { [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] || die "setup hasn't finished; run: buzz-server setup"; }
 
+# The names of the agents working in <domain>, space-separated.
+agents_in() {
+  sudo python3 - /etc/buzz-agents/agents.toml "$1" <<'EOF'
+import sys, tomllib
+config, host = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
+print(" ".join(a["name"] for a in config.get("agent", []) if a.get("relay", "").split("://")[-1].rstrip("/") == host))
+EOF
+}
+
 community_list() {
   setup_done
-  local d first=1
+  local d names first=1
   for d in $(domains); do
     if ((first)); then echo "$d  (home: the relay's own)"; else echo "$d"; fi
     first=0
-    sudo python3 - /etc/buzz-agents/agents.toml "$d" <<'EOF'
-import sys, tomllib
-config, host = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
-names = [a["name"] for a in config.get("agent", []) if a.get("relay", "").split("://")[-1].rstrip("/") == host]
-print("  agents: " + (", ".join(names) or "none"))
-EOF
+    names="$(agents_in "$d")"
+    echo "  agents: ${names:-none}"
   done
 }
 
@@ -930,7 +935,7 @@ community_add() {
   wait_https "$new"
   log "$new is a community, owned by the server's owner"
   echo "Open it in the app: Add a community > https://$new (you're already its owner)."
-  echo "Agents there: buzz-server community agents $new <agent...> (e.g. opus sonnet)"
+  echo "Add agents with: buzz-server community agents $new $(agents_in "${list[0]}")"
 }
 
 community_agents() {
