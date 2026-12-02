@@ -38,6 +38,17 @@
 #   buzz-server reboot        reboots (for updates); unlock afterwards
 #   buzz-server grow          enlarges the data volume to the disk's free
 #                             space (after a disk upgrade), live
+#   buzz-server install [<utility>]  command-line tools for every agent,
+#                             outside the backups (no name: lists them):
+#                               media       ffmpeg, imagemagick, tesseract
+#                               python      a shared Python 3 environment,
+#                                           first on the agents' PATH
+#                               doc         openpyxl, pandas, python-docx,
+#                                           python-pptx, pypdf (in python)
+#                               sqlite      sqlite3
+#                               gh          the GitHub CLI
+#                               playwright  Playwright with Chromium (headless)
+#   buzz-server uninstall <utility>  removes what its install added
 #   buzz-server wipe          before deleting the server: erases the data
 #                             volume and shreds every key, token and secret
 #   buzz-server help          this list
@@ -1175,6 +1186,168 @@ wipe() {
   log "wiped: no keys, tokens or secrets left; the server can be deleted"
 }
 
+# Utilities for the agents, installed only when asked, outside the data
+# volume and the backups: Ubuntu packages, or one shared copy in
+# /opt/buzz-agents that agents read but can't change. Each records what it
+# added in $utilities, and uninstall removes only that (a package that was
+# here before stays).
+utilities="$state/utilities"
+utility_names=(media python doc sqlite gh playwright)
+venv=/opt/buzz-agents/python
+doc_packages=(openpyxl pandas python-docx python-pptx pypdf)
+playwright_version=1.63.0
+playwright_dir=/opt/buzz-agents/playwright
+
+installed() { sudo test -f "$utilities/$1"; }
+apt_q() { sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -q -y "$@" >/dev/null; }
+
+# apt_bundle <name> <package...>: those not here yet, recorded with what
+# the bundle added before.
+apt_bundle() {
+  local name="$1" pkg new=()
+  shift
+  for pkg in "$@"; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed' || new+=("$pkg")
+  done
+  if ((${#new[@]})); then
+    log "installing ${new[*]}"
+    apt_q update
+    apt_q install --no-install-recommends "${new[@]}"
+  fi
+  sudo install -d "$utilities"
+  { sudo cat "$utilities/$name" 2>/dev/null || true; printf '%s\n' "${new[@]}"; } |
+    sed '/^$/d' | sort -u | sudo tee "$utilities/$name.new" >/dev/null
+  sudo mv "$utilities/$name.new" "$utilities/$name"
+}
+
+apt_unbundle() {
+  local name="$1" pkgs
+  mapfile -t pkgs < <(sudo cat "$utilities/$name")
+  if ((${#pkgs[@]})); then
+    log "removing ${pkgs[*]}"
+    apt_q purge "${pkgs[@]}"
+    apt_q autoremove
+  fi
+  sudo rm -f "$utilities/$name"
+}
+
+# The agents' PATH (agents.toml's [env]) with or without <dir> first.
+agents_path() {
+  sudo python3 - /etc/buzz-agents/agents.toml <<'EOF'
+import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("env", {}).get("PATH", ""))
+EOF
+}
+path_add() {
+  local now
+  now="$(agents_path)"
+  [[ ":$now:" == *":$1:"* ]] || sudo "$agents_bin" env set PATH "$1${now:+:$now}"
+}
+path_drop() {
+  local now new
+  now="$(agents_path)"
+  new="$(tr ':' '\n' <<<"$now" | grep -vxF "$1" | paste -sd:)"
+  [[ "$new" == "$now" ]] || sudo "$agents_bin" env set PATH "$new"
+}
+
+pip_names() { "$venv/bin/pip" list --format=freeze 2>/dev/null | cut -d= -f1 | tr 'A-Z_' 'a-z-' | sort -u; }
+
+install_media() { apt_bundle media ffmpeg imagemagick tesseract-ocr; log "media: ffmpeg, convert/magick, tesseract"; }
+uninstall_media() { apt_unbundle media; }
+install_sqlite() { apt_bundle sqlite sqlite3; log "sqlite: sqlite3"; }
+uninstall_sqlite() { apt_unbundle sqlite; }
+install_gh() { apt_bundle gh gh; log "gh: the GitHub CLI, signed in nowhere (an agent's own GH_TOKEN signs it in)"; }
+uninstall_gh() { apt_unbundle gh; }
+
+install_python() {
+  apt_bundle python python3-venv
+  if ! sudo test -x "$venv/bin/python3"; then
+    sudo bash -c "umask 022 && python3 -m venv '$venv' && '$venv/bin/pip' install -q --no-cache-dir --upgrade pip" </dev/null
+  fi
+  path_add "$venv/bin"
+  "$agents_bin" restart --all
+  log "python: $("$venv/bin/python3" --version), first on every agent's PATH ($venv)"
+}
+
+uninstall_python() {
+  if installed doc; then
+    log "doc goes with it"
+    sudo rm -f "$utilities/doc"
+  fi
+  path_drop "$venv/bin"
+  sudo rm -rf "${venv:?}"
+  apt_unbundle python
+  "$agents_bin" restart --all
+}
+
+install_doc() {
+  local answer before after
+  if ! installed python; then
+    read -rp "doc needs the shared Python environment (buzz-server install python). Install it now? [y/N] " answer
+    [[ "$answer" == [yY]* ]] || die "doc not installed"
+    install_python
+  fi
+  before="$(pip_names)"
+  log "installing ${doc_packages[*]}"
+  sudo bash -c "umask 022 && '$venv/bin/pip' install -q --no-cache-dir --upgrade ${doc_packages[*]}" </dev/null
+  after="$(pip_names)"
+  { sudo cat "$utilities/doc" 2>/dev/null || true; comm -13 <(echo "$before") <(echo "$after"); } |
+    sed '/^$/d' | sort -u | sudo tee "$utilities/doc.new" >/dev/null
+  sudo mv "$utilities/doc.new" "$utilities/doc"
+  log "doc: python3 -c 'import openpyxl, pandas, docx, pptx, pypdf' works for every agent"
+}
+
+uninstall_doc() {
+  local pkgs
+  mapfile -t pkgs < <(sudo cat "$utilities/doc")
+  ((${#pkgs[@]})) && sudo "$venv/bin/pip" uninstall -q -y "${pkgs[@]}" </dev/null
+  sudo rm -f "$utilities/doc"
+}
+
+install_playwright() {
+  local cache
+  log "Playwright $playwright_version, with Chromium (headless) and the libraries it needs"
+  cache="$(mktemp -d)"
+  sudo bash -c "umask 022 && install -d '$playwright_dir' && cd '$playwright_dir' &&
+    PATH=/opt/buzz-agents/node/bin:\$PATH npm install --no-fund --no-audit --loglevel=error --cache '$cache' playwright@$playwright_version >/dev/null &&
+    PATH=/opt/buzz-agents/node/bin:\$PATH PLAYWRIGHT_BROWSERS_PATH='$playwright_dir/browsers' \
+      node_modules/.bin/playwright install --with-deps --only-shell chromium" </dev/null | tail -2
+  sudo rm -rf "${cache:?}"
+  sudo ln -sfn "$playwright_dir/node_modules/.bin/playwright" /opt/buzz-agents/bin/playwright
+  sudo "$agents_bin" env set PLAYWRIGHT_BROWSERS_PATH "$playwright_dir/browsers"
+  sudo "$agents_bin" env set NODE_PATH "$playwright_dir/node_modules"
+  sudo install -d "$utilities"
+  sudo touch "$utilities/playwright"
+  "$agents_bin" restart --all
+  log "Playwright $playwright_version: agents use require('playwright') (ES modules: import from $playwright_dir/node_modules/playwright/index.mjs) and the playwright command"
+}
+
+uninstall_playwright() {
+  sudo "$agents_bin" env unset PLAYWRIGHT_BROWSERS_PATH
+  sudo "$agents_bin" env unset NODE_PATH
+  sudo rm -f /opt/buzz-agents/bin/playwright "$utilities/playwright"
+  sudo rm -rf "${playwright_dir:?}"
+  "$agents_bin" restart --all
+  log "Playwright removed (the libraries apt installed for it stay)"
+}
+
+utility() {
+  local verb="$1" what="${2:-}" name
+  setup_done
+  require_unlocked
+  if [[ -z "$what" ]]; then
+    for name in "${utility_names[@]}"; do
+      if installed "$name"; then echo "$name  installed"; else echo "$name"; fi
+    done
+    return
+  fi
+  [[ " ${utility_names[*]} " == *" $what "* ]] || die "usage: buzz-server $verb <${utility_names[*]// /|}>"
+  if [[ "$verb" == uninstall ]]; then
+    installed "$what" || die "$what isn't installed"
+  fi
+  "${verb}_$what"
+}
+
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 case "${1:-}" in
@@ -1192,6 +1365,7 @@ case "${1:-}" in
   grow) grow ;;
   wipe) wipe ;;
   community) shift; community "$@" ;;
+  install | uninstall) utility "$1" "${2:-}" ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

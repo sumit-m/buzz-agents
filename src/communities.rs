@@ -11,7 +11,7 @@ use toml_edit::{value, Array, DocumentMut, Item, Table};
 use crate::config::Config;
 use crate::folders::community_of;
 
-fn load(path: &Path) -> Result<DocumentMut> {
+pub fn load(path: &Path) -> Result<DocumentMut> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     text.parse()
@@ -20,7 +20,7 @@ fn load(path: &Path) -> Result<DocumentMut> {
 
 /// Writes `doc` once it is a valid config. In place, so the file keeps its
 /// owner and mode.
-fn save(path: &Path, doc: &DocumentMut) -> Result<()> {
+pub fn save(path: &Path, doc: &DocumentMut) -> Result<()> {
     let text = doc.to_string();
     let config: Config = toml::from_str(&text).context("the changed config")?;
     config.validate()?;

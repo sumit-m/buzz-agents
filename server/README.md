@@ -124,6 +124,26 @@ depends on the first. `buzz-server community list` shows them and their
 agents. Backups and Download cover every community, and a restore puts
 back all of them; one taken before a removal still holds the removed one.
 
+**Utilities for the agents:** command-line tools, installed only when you
+ask, one copy for every agent, outside the data volume and the backups.
+`buzz-server install` lists them; `buzz-server install <utility>` adds one,
+`buzz-server uninstall <utility>` removes what its install added (a package
+that was here before stays). `update` leaves them as they are.
+
+| Utility | What agents get |
+|---|---|
+| `media` | `ffmpeg`, ImageMagick (`magick`), `tesseract` (OCR) |
+| `python` | a shared Python 3 environment (`/opt/buzz-agents/python`), first on every agent's `PATH` |
+| `doc` | openpyxl, pandas, python-docx, python-pptx, pypdf in that environment (offers to install `python` first) |
+| `sqlite` | `sqlite3` |
+| `gh` | the GitHub CLI (Ubuntu's), signed in nowhere |
+| `playwright` | Playwright with Chromium (headless) in `/opt/buzz-agents/playwright`, about 300 MB; agents `require('playwright')` |
+
+`python` and `playwright` add to `agents.toml`'s `[env]` (`PATH`;
+`NODE_PATH`, `PLAYWRIGHT_BROWSERS_PATH`) and restart the agents. What they
+run counts against each agent's `memory_max` (a browser about 300–600 MB
+per scrape).
+
 **Releases:** each repository's release workflow builds Linux x86_64 on
 every push to its default branch (a newer push cancels an older build; the
 newest 10 releases stay), and on a `server-*` tag (`server/release.sh

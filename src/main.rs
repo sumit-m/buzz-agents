@@ -3,6 +3,7 @@ mod capabilities;
 mod communities;
 mod config;
 mod dashboard;
+mod env_vars;
 mod folders;
 mod install;
 mod profiles;
@@ -95,6 +96,17 @@ enum Cmd {
         #[command(subcommand)]
         command: CommunityCmd,
     },
+    /// The variables every agent gets (`[env]`); restart them after.
+    Env {
+        #[command(subcommand)]
+        command: EnvCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum EnvCmd {
+    Set { name: String, value: String },
+    Unset { name: String },
 }
 
 #[derive(Subcommand)]
@@ -168,6 +180,15 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Env { command } => match command {
+            EnvCmd::Set { name, value } => env_vars::set(&path, &name, &value),
+            EnvCmd::Unset { name } => {
+                if !env_vars::unset(&path, &name)? {
+                    eprintln!("{name} wasn't set");
+                }
+                Ok(())
+            }
+        },
         Cmd::Folder { command } => {
             // Channel names come from the relay, as the agents see it.
             trust_config_roots(&config);
