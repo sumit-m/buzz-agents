@@ -127,6 +127,7 @@ pub async fn collect(config: &Config) -> Result<()> {
     stats.server.security_updates = cache.updates.map(|u| u.1);
 
     let hosts = hosts(config);
+    let bots = status_bot(config).into_iter().collect::<Vec<_>>();
     let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for host in &hosts {
         let fresh = cache
@@ -134,7 +135,8 @@ pub async fn collect(config: &Config) -> Result<()> {
             .get(host)
             .is_some_and(|(when, _)| at.saturating_sub(*when) < FIGURES_SECS);
         if !fresh {
-            match setup.database.community(host).await {
+            let agents = server_agents(config, host);
+            match setup.database.community(host, &agents, &bots).await {
                 Ok(figures) => {
                     cache.figures.insert(host.clone(), (at, figures));
                 }
@@ -212,6 +214,23 @@ fn publish(stats: &Stats) -> Result<()> {
         chown(&tmp, None, api)?;
     }
     std::fs::rename(&tmp, &target).with_context(|| format!("writing {}", target.display()))
+}
+
+/// This server's agents in `host`, by public key.
+fn server_agents(config: &Config, host: &str) -> Vec<String> {
+    config
+        .agents
+        .iter()
+        .filter(|a| folders::community_of(config.relay_for(a)).ok().as_deref() == Some(host))
+        .filter_map(|a| config.pubkey_of(a))
+        .collect()
+}
+
+/// The status bot's public key (health.sh's alerts), when it has one.
+fn status_bot(config: &Config) -> Option<String> {
+    let secret = config.read_secret("status.key").ok()?;
+    let keys = nostr::Keys::parse(&secret).ok()?;
+    Some(keys.public_key().to_hex())
 }
 
 /// Every community on this server, with agents or not.

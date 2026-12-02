@@ -1,5 +1,8 @@
 -- One community's metrics for the owner's dashboard, as one JSON object.
--- psql -v host=<host>; read-only (the buzz_dashboard role). Windows: the
+-- psql -v host=<host> -v agents=<hex,...> -v bots=<hex,...>: this server's
+-- agents there and its own bots (the status bot), so members count people
+-- and agents count before the relay records their owner. Read-only (the
+-- buzz_dashboard role). Windows: the
 -- last 30 days ("now") against the 30 before ("before"), UTC days.
 set timezone = 'UTC';
 with
@@ -9,7 +12,14 @@ c as (
 ),
 agents as (
   select u.pubkey from users u, c
-  where u.community_id = c.id and u.agent_owner_pubkey is not null
+  where u.community_id = c.id
+    and (u.agent_owner_pubkey is not null
+         or encode(u.pubkey, 'hex') = any(string_to_array(:'agents', ',')))
+),
+-- Not people: agents (recorded or this server's) and the server's bots.
+machines as (
+  select encode(pubkey, 'hex') as pubkey from agents
+  union select unnest(string_to_array(:'agents' || ',' || :'bots', ','))
 ),
 msgs as (
   select e.pubkey, e.created_at, e.channel_id, e.content, e.tags,
@@ -75,9 +85,10 @@ select json_build_object(
             where rm.community_id = c.id and rm.role = 'owner' order by rm.updated_at desc limit 1),
   'counts', json_build_object(
     'members', (select json_build_array(count(*), count(*) filter (where rm.created_at >= now() - interval '30 days'))
-                from relay_members rm, c where rm.community_id = c.id),
+                from relay_members rm, c where rm.community_id = c.id
+                  and lower(rm.pubkey) not in (select pubkey from machines)),
     'agents', (select json_build_array(count(*), count(*) filter (where u.created_at >= now() - interval '30 days'))
-               from users u, c where u.community_id = c.id and u.agent_owner_pubkey is not null and u.deactivated_at is null),
+               from users u where u.pubkey in (select pubkey from agents) and u.deactivated_at is null),
     'channels', (select json_build_array(count(*), count(*) filter (where created_at >= now() - interval '30 days'))
                  from named_channels where channel_type in ('stream', 'forum') and archived_at is null),
     'repositories', (select json_build_array(count(*), count(*) filter (where g.created_at >= now() - interval '30 days'))

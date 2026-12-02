@@ -56,12 +56,21 @@ impl Database {
     }
 
     /// One community's figures, or None when the relay doesn't serve `host`.
-    pub async fn community(&self, host: &str) -> Result<serde_json::Value> {
-        let text = match self.psql(ROLE, &[("host", host)], COMMUNITY).await {
+    /// `agents` and `bots` are this server's keys there (hex), which aren't
+    /// people.
+    pub async fn community(
+        &self,
+        host: &str,
+        agents: &[String],
+        bots: &[String],
+    ) -> Result<serde_json::Value> {
+        let (agents, bots) = (agents.join(","), bots.join(","));
+        let vars = [("host", host), ("agents", agents.as_str()), ("bots", bots.as_str())];
+        let text = match self.psql(ROLE, &vars, COMMUNITY).await {
             Ok(text) => text,
             Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
                 self.ensure_role().await?;
-                self.psql(ROLE, &[("host", host)], COMMUNITY).await?
+                self.psql(ROLE, &vars, COMMUNITY).await?
             }
             Err(e) => return Err(e),
         };
