@@ -41,11 +41,11 @@
 #   buzz-server install [<utility>]  command-line tools for every agent,
 #                             outside the backups (no name: lists them):
 #                               media       ffmpeg, imagemagick, tesseract
-#                               python      a shared Python 3 environment,
+#                               python3     a shared Python 3 environment,
 #                                           first on the agents' PATH
 #                               doc         openpyxl, pandas, python-docx,
-#                                           python-pptx, pypdf (in python)
-#                               sqlite      sqlite3
+#                                           python-pptx, pypdf (in python3)
+#                               sqlite3     sqlite3
 #                               gh          the GitHub CLI
 #                               playwright  Playwright with Chromium (headless)
 #   buzz-server uninstall <utility>  removes what its install added
@@ -1192,7 +1192,7 @@ wipe() {
 # added in $utilities, and uninstall removes only that (a package that was
 # here before stays).
 utilities="$state/utilities"
-utility_names=(media python doc sqlite gh playwright)
+utility_names=(media python3 doc sqlite3 gh playwright)
 venv=/opt/buzz-agents/python
 doc_packages=(openpyxl pandas python-docx python-pptx pypdf)
 playwright_version=1.63.0
@@ -1254,38 +1254,38 @@ pip_names() { "$venv/bin/pip" list --format=freeze 2>/dev/null | cut -d= -f1 | t
 
 install_media() { apt_bundle media ffmpeg imagemagick tesseract-ocr; log "media: ffmpeg, convert/magick, tesseract"; }
 uninstall_media() { apt_unbundle media; }
-install_sqlite() { apt_bundle sqlite sqlite3; log "sqlite: sqlite3"; }
-uninstall_sqlite() { apt_unbundle sqlite; }
+install_sqlite3() { apt_bundle sqlite3 sqlite3; log "sqlite3: sqlite3"; }
+uninstall_sqlite3() { apt_unbundle sqlite3; }
 install_gh() { apt_bundle gh gh; log "gh: the GitHub CLI, signed in nowhere (an agent's own GH_TOKEN signs it in)"; }
 uninstall_gh() { apt_unbundle gh; }
 
-install_python() {
-  apt_bundle python python3-venv
+install_python3() {
+  apt_bundle python3 python3-venv
   if ! sudo test -x "$venv/bin/python3"; then
     sudo bash -c "umask 022 && python3 -m venv '$venv' && '$venv/bin/pip' install -q --no-cache-dir --upgrade pip" </dev/null
   fi
   path_add "$venv/bin"
   "$agents_bin" restart --all
-  log "python: $("$venv/bin/python3" --version), first on every agent's PATH ($venv)"
+  log "python3: $("$venv/bin/python3" --version), first on every agent's PATH ($venv)"
 }
 
-uninstall_python() {
+uninstall_python3() {
   if installed doc; then
     log "doc goes with it"
     sudo rm -f "$utilities/doc"
   fi
   path_drop "$venv/bin"
   sudo rm -rf "${venv:?}"
-  apt_unbundle python
+  apt_unbundle python3
   "$agents_bin" restart --all
 }
 
 install_doc() {
   local answer before after
-  if ! installed python; then
-    read -rp "doc needs the shared Python environment (buzz-server install python). Install it now? [y/N] " answer
+  if ! installed python3; then
+    read -rp "doc needs the shared Python environment (buzz-server install python3). Install it now? [y/N] " answer
     [[ "$answer" == [yY]* ]] || die "doc not installed"
-    install_python
+    install_python3
   fi
   before="$(pip_names)"
   log "installing ${doc_packages[*]}"
