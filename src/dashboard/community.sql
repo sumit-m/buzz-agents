@@ -88,7 +88,8 @@ select json_build_object(
                 from relay_members rm, c where rm.community_id = c.id
                   and lower(rm.pubkey) not in (select pubkey from machines)),
     'agents', (select json_build_array(count(*), count(*) filter (where u.created_at >= now() - interval '30 days'))
-               from users u where u.pubkey in (select pubkey from agents) and u.deactivated_at is null),
+               from users u, c where u.community_id = c.id
+                 and u.pubkey in (select pubkey from agents) and u.deactivated_at is null),
     'channels', (select json_build_array(count(*), count(*) filter (where created_at >= now() - interval '30 days'))
                  from named_channels where channel_type in ('stream', 'forum') and archived_at is null),
     'repositories', (select json_build_array(count(*), count(*) filter (where g.created_at >= now() - interval '30 days'))
