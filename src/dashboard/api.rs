@@ -143,7 +143,6 @@ pub async fn respond(
                 "storage": stats.storage,
                 "community": community,
                 "serverOwner": whole,
-                "errors": stats.errors,
             });
             if whole {
                 value["communities"] = json!(stats.communities.keys().collect::<Vec<_>>());

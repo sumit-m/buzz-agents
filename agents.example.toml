@@ -4,7 +4,9 @@
 # files in the agent's home. A leading ~/ in `command` or `env` values is the
 # agent's home.
 
-relay = "wss://buzz.example.org"
+# Every community this server serves, as its relay's URL. None is a default:
+# each agent names its own (`buzz-agents community` adds, copies and removes).
+communities = ["wss://buzz.example.org"]
 # The person the agents work for: only their mentions start turns.
 owner = "0000000000000000000000000000000000000000000000000000000000000000"
 # Defaults:
@@ -23,6 +25,7 @@ PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz
 
 [[agent]]
 name = "opus"                       # key: opus.key unless `key` is set
+relay = "wss://buzz.example.org"    # one of `communities`
 harness = "claude"                  # claude | codex | mage | imagine | custom
 model = "opus"                      # or sonnet, fable
 effort = "high"                     # low | medium | high | max
@@ -36,29 +39,33 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from 
 
 # [[agent]]
 # name = "codex"
+# relay = "wss://buzz.example.org"
 # harness = "codex"                 # command defaults to codex-acp on PATH
 # memory_max = "3G"
 
 # [[agent]]
 # name = "grok"
+# relay = "wss://buzz.example.org"
 # harness = "custom"                # Grok Build CLI, spoken to over ACP
 # command = "~/.grok/bin/grok"      # in the grok user's home (README: Grok)
 # model = "grok-4.7"
 # memory_max = "3G"
 # env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
 
-# The same identity in another community: its own unit on that relay, the
-# same user and key.
+# The same identity in another community (also listed in `communities`): its
+# own unit on that relay, the same user and key. `buzz-agents community copy
+# wss://other.example.org opus` writes this.
 # [[agent]]
 # name = "opus-other"               # unique in this file
 # display_name = "opus"             # the name people see there
 # key = "opus.key"                  # same identity
-# relay = "wss://other.example.org" # default: the top-level relay
+# relay = "wss://other.example.org"
 # harness = "claude"
 # secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
 name = "mage"
+relay = "wss://buzz.example.org"
 harness = "mage"
 memory_max = "512M"
 # mage keeps config.ini, its ini files and queue beside its binary.
@@ -66,6 +73,7 @@ env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
 
 [[agent]]
 name = "imagine"
+relay = "wss://buzz.example.org"
 harness = "imagine"
 memory_max = "512M"
 env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }

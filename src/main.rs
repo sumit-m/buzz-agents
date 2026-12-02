@@ -1,5 +1,6 @@
 mod api;
 mod capabilities;
+mod communities;
 mod config;
 mod dashboard;
 mod folders;
@@ -88,6 +89,23 @@ enum Cmd {
         #[command(subcommand)]
         command: FolderCmd,
     },
+    /// The communities in the config and the agents in each (buzz-server's
+    /// `community` commands run these, then install).
+    Community {
+        #[command(subcommand)]
+        command: CommunityCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CommunityCmd {
+    /// List a community (its relay's wss:// URL).
+    Add { relay: String },
+    /// Take a community and its agents out; prints those agents' names.
+    Remove { relay: String },
+    /// Copy agents (by name or shown name) into a community: same key and
+    /// shown name, a name of their own. Prints the new names.
+    Copy { relay: String, names: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -130,6 +148,26 @@ async fn main() -> Result<()> {
         Cmd::AdminJob => dashboard::jobs::run().await,
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
+        Cmd::Community { command } => {
+            match command {
+                CommunityCmd::Add { relay } => {
+                    if !communities::add(&path, &relay)? {
+                        eprintln!("{relay} is already listed");
+                    }
+                }
+                CommunityCmd::Remove { relay } => {
+                    for name in communities::remove(&path, &relay)? {
+                        println!("{name}");
+                    }
+                }
+                CommunityCmd::Copy { relay, names } => {
+                    for name in communities::copy(&path, &relay, &names)? {
+                        println!("{name}");
+                    }
+                }
+            }
+            Ok(())
+        }
         Cmd::Folder { command } => {
             // Channel names come from the relay, as the agents see it.
             trust_config_roots(&config);
@@ -237,10 +275,12 @@ fn check(config: &Config) -> Result<()> {
     );
     for agent in &config.agents {
         report(
-            match &agent.relay {
-                Some(relay) => format!("{}: key `{}` on {relay}", agent.name, agent.key_name()),
-                None => format!("{}: key `{}`", agent.name, agent.key_name()),
-            },
+            format!(
+                "{}: key `{}` on {}",
+                agent.name,
+                agent.key_name(),
+                agent.relay
+            ),
             key_ok(&agent.key_name()),
         );
         let command = config.expand(agent, &agent.command());

@@ -93,6 +93,7 @@ mod tests {
             r#"
             name = "mage"
             harness = "mage"
+            relay = "wss://relay.example"
             "#,
         )
         .unwrap();
@@ -110,6 +111,7 @@ mod tests {
             name = "opus-c2"
             display_name = "opus"
             harness = "claude"
+            relay = "wss://relay.example"
             "#,
         )
         .unwrap();

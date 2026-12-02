@@ -127,6 +127,7 @@ pub async fn collect(config: &Config) -> Result<()> {
     stats.server.security_updates = cache.updates.map(|u| u.1);
 
     let hosts = hosts(config);
+    let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for host in &hosts {
         let fresh = cache
             .figures
@@ -137,7 +138,7 @@ pub async fn collect(config: &Config) -> Result<()> {
                 Ok(figures) => {
                     cache.figures.insert(host.clone(), (at, figures));
                 }
-                Err(e) => stats.errors.push(format!("{host}: {e:#}")),
+                Err(e) => errors.entry(host.clone()).or_default().push(format!("{e:#}")),
             }
         }
     }
@@ -181,6 +182,7 @@ pub async fn collect(config: &Config) -> Result<()> {
                 .unwrap_or_default(),
             figures,
             attention: Vec::new(),
+            errors: errors.remove(host).unwrap_or_default(),
         };
         community.attention = attention(&stats, &community, at);
         stats.communities.insert(host.clone(), community);
@@ -212,14 +214,10 @@ fn publish(stats: &Stats) -> Result<()> {
     std::fs::rename(&tmp, &target).with_context(|| format!("writing {}", target.display()))
 }
 
-/// Every community this server's agents work in.
+/// Every community on this server, with agents or not.
 fn hosts(config: &Config) -> Vec<String> {
-    let mut all: Vec<String> = std::iter::once(config.relay.as_str())
-        .chain(config.agents.iter().map(|a| config.relay_for(a)))
-        .filter_map(|relay| folders::community_of(relay).ok())
-        .collect();
+    let mut all = config.hosts();
     all.sort();
-    all.dedup();
     all
 }
 

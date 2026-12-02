@@ -186,10 +186,11 @@ async fn handle(config_path: &Path, request: Request<Incoming>) -> Reply {
     response
 }
 
-/// `https://<host>` of every relay the config names.
+/// `https://<host>` of every community on this server.
 fn community_origins(config: &Config) -> Vec<String> {
-    std::iter::once(config.relay.as_str())
-        .chain(config.agents.iter().map(|agent| config.relay_for(agent)))
+    config
+        .communities
+        .iter()
         .map(|relay| format!("https://{}", relay_host(relay)))
         .collect()
 }
@@ -739,15 +740,14 @@ mod tests {
 
     #[test]
     fn every_community_on_the_server_is_an_origin() {
-        let config = crate::config::tests::parse(
-            "[[agent]]\nname = \"opus\"\nharness = \"claude\"\n\
-             [[agent]]\nname = \"opus-c2\"\nkey = \"opus.key\"\nharness = \"claude\"\n\
-             relay = \"wss://other.example:8444\"",
-        )
-        .unwrap();
-        let origins = community_origins(&config);
-        assert!(origins.contains(&"https://relay.example".to_string()));
-        assert!(origins.contains(&"https://other.example:8444".to_string()));
+        // other.example has no agent yet: its owner still adds them from there.
+        let config =
+            crate::config::tests::parse("[[agent]]\nname = \"opus\"\nharness = \"claude\"")
+                .unwrap();
+        assert_eq!(
+            community_origins(&config),
+            ["https://relay.example", "https://other.example"]
+        );
     }
 
     #[test]

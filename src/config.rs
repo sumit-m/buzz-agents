@@ -10,7 +10,10 @@ pub const DEFAULT_CONFIG: &str = "/etc/buzz-agents/agents.toml";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub relay: String,
+    /// Every community this server serves, as its relay's WebSocket URL. No
+    /// one is the default: each agent names its own, so any community can be
+    /// removed (`buzz-agents community`).
+    pub communities: Vec<String>,
     pub owner: String,
     #[serde(default = "default_buzz_acp")]
     pub buzz_acp: PathBuf,
@@ -86,10 +89,10 @@ pub struct Agent {
     pub harness: Harness,
     /// Shown in clients; `name` when unset. The profile also carries `about`.
     pub display_name: Option<String>,
-    /// The community this agent works in, as its relay's WebSocket URL; the
-    /// config's `relay` when unset. One key may serve several communities as
-    /// separate agents, one per relay; they share one Unix user.
-    pub relay: Option<String>,
+    /// The community this agent works in, as its relay's WebSocket URL, one
+    /// of `communities`. One key may serve several communities as separate
+    /// agents, one per relay; they share one Unix user.
+    pub relay: String,
     pub about: Option<String>,
     /// The harness; a leading `~/` is the agent's home.
     pub command: Option<String>,
@@ -155,9 +158,17 @@ impl Config {
         Ok(config)
     }
 
-    fn validate(&self) -> Result<()> {
-        if !is_relay_url(&self.relay) {
-            bail!("relay must be a ws:// or wss:// URL");
+    pub fn validate(&self) -> Result<()> {
+        if self.communities.is_empty() {
+            bail!("communities: list at least one relay URL");
+        }
+        let mut hosts = std::collections::BTreeSet::new();
+        for relay in &self.communities {
+            let host = crate::folders::community_of(relay)
+                .with_context(|| format!("communities: `{relay}`"))?;
+            if !hosts.insert(host) {
+                bail!("communities: `{relay}` is listed twice");
+            }
         }
         check_hex_pubkey(&self.owner).context("owner")?;
         let mut names = std::collections::BTreeSet::new();
@@ -174,14 +185,11 @@ impl Config {
                 bail!("agent `{}` is listed twice", agent.name);
             }
             user_for_key(&agent.key_name()).with_context(|| format!("agent `{}`", agent.name))?;
-            if agent
-                .relay
-                .as_deref()
-                .is_some_and(|relay| !is_relay_url(relay))
-            {
+            if !self.communities.contains(&agent.relay) {
                 bail!(
-                    "agent `{}`: relay must be a ws:// or wss:// URL",
-                    agent.name
+                    "agent `{}`: relay `{}` isn't one of `communities`",
+                    agent.name,
+                    agent.relay
                 );
             }
             if agent.harness == Harness::Custom && agent.command.is_none() {
@@ -219,7 +227,16 @@ impl Config {
 
     /// The relay `agent` connects and publishes to.
     pub fn relay_for<'a>(&'a self, agent: &'a Agent) -> &'a str {
-        agent.relay.as_deref().unwrap_or(&self.relay)
+        &agent.relay
+    }
+
+    /// Each community's host (`buzz.example.org`, `localhost:8444`), in the
+    /// order listed.
+    pub fn hosts(&self) -> Vec<String> {
+        self.communities
+            .iter()
+            .filter_map(|relay| crate::folders::community_of(relay).ok())
+            .collect()
     }
 
     pub fn agent(&self, name: &str) -> Result<&Agent> {
@@ -439,10 +456,6 @@ fn read_trimmed(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn is_relay_url(value: &str) -> bool {
-    value.starts_with("wss://") || value.starts_with("ws://")
-}
-
 pub fn check_hex_pubkey(value: &str) -> Result<()> {
     if value.len() != 64 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("expected a 64-character hex public key");
@@ -476,9 +489,24 @@ pub mod tests {
 
     const OWNER: &str = "abababababababababababababababababababababababababababababababab";
 
+    /// A config with two communities; agents name `wss://relay.example`
+    /// unless they set `relay`.
     pub fn parse(extra: &str) -> Result<Config> {
+        let extra: Vec<String> = extra
+            .split("[[agent]]\n")
+            .enumerate()
+            .map(|(i, block)| {
+                if i == 0 || block.contains("relay = ") {
+                    block.to_string()
+                } else {
+                    format!("relay = \"wss://relay.example\"\n{block}")
+                }
+            })
+            .collect();
+        let extra = extra.join("[[agent]]\n");
         let config: Config = toml::from_str(&format!(
-            "relay = \"wss://relay.example\"\nowner = \"{OWNER}\"\n{extra}"
+            "communities = [\"wss://relay.example\", \"wss://other.example\"]\n\
+             owner = \"{OWNER}\"\n{extra}"
         ))?;
         config.validate()?;
         Ok(config)
@@ -579,6 +607,23 @@ pub mod tests {
              [[agent]]\nname = \"a\"\nharness = \"mage\""
         )
         .is_err());
+    }
+
+    #[test]
+    fn every_agent_works_in_a_listed_community() {
+        assert!(
+            parse("[[agent]]\nname = \"a\"\nharness = \"mage\"\nrelay = \"wss://gone.example\"")
+                .is_err()
+        );
+        for communities in ["[]", "[\"wss://a.example\", \"wss://a.example/\"]", "[\"https://a.example\"]"] {
+            let text = format!("communities = {communities}\nowner = \"{OWNER}\"");
+            let config: Config = toml::from_str(&text).unwrap();
+            assert!(config.validate().is_err(), "{communities}");
+        }
+        assert_eq!(
+            parse("").unwrap().hosts(),
+            ["relay.example", "other.example"]
+        );
     }
 
     #[test]

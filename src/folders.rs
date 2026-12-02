@@ -66,14 +66,10 @@ pub fn community_of(relay: &str) -> Result<String> {
     Ok(host.to_lowercase())
 }
 
-/// The communities this config's agents work in.
+/// The communities on this server, sorted.
 fn communities(config: &Config) -> Vec<String> {
-    let mut all: Vec<String> = std::iter::once(config.relay.as_str())
-        .chain(config.agents.iter().filter_map(|a| a.relay.as_deref()))
-        .filter_map(|relay| community_of(relay).ok())
-        .collect();
+    let mut all = config.hosts();
     all.sort();
-    all.dedup();
     all
 }
 

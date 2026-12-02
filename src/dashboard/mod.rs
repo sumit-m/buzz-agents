@@ -40,9 +40,6 @@ pub struct Stats {
     pub storage: storage::Storage,
     pub backups: backups::Backups,
     pub communities: BTreeMap<String, Community>,
-    /// Hosts whose metrics couldn't be read, and why.
-    #[serde(default)]
-    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -60,6 +57,9 @@ pub struct Community {
     pub repositories: Vec<(String, u64)>,
     /// Why the owner's icon shows a dot.
     pub attention: Vec<String>,
+    /// Why some of its metrics couldn't be read; shown on its page only.
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

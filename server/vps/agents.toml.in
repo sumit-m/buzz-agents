@@ -3,7 +3,7 @@
 # Unix user per key (buzz-<key>), homes in /var/lib/buzz-agents, keys made
 # on this server in /etc/buzz-agents/secrets. An agent stays down until it
 # is signed in (its `secrets` and `requires` files): buzz-server sign-in.
-relay = "wss://@DOMAIN@"
+communities = ["wss://@DOMAIN@"]
 owner = "@OWNER@"
 
 [env]
@@ -11,6 +11,7 @@ PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz
 
 [[agent]]
 name = "opus"
+relay = "wss://@DOMAIN@"
 harness = "claude"
 # `opus` is the adapter's name for Claude Opus with a 1M context.
 model = "opus"
@@ -21,6 +22,7 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
 name = "sonnet"
+relay = "wss://@DOMAIN@"
 harness = "claude"
 model = "sonnet"
 effort = "high"
@@ -30,6 +32,7 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
 name = "fable"
+relay = "wss://@DOMAIN@"
 harness = "claude"
 model = "fable"
 effort = "high"
@@ -39,6 +42,7 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
 name = "grok"
+relay = "wss://@DOMAIN@"
 harness = "custom"
 # Grok Build CLI, installed into the grok user's home by buzz-server setup.
 command = "~/.grok/bin/grok"
@@ -50,6 +54,7 @@ env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }
 
 [[agent]]
 name = "mage"
+relay = "wss://@DOMAIN@"
 harness = "mage"
 memory_max = "512M"
 env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
@@ -57,6 +62,7 @@ requires = ["~/mage/config.ini"]
 
 [[agent]]
 name = "imagine"
+relay = "wss://@DOMAIN@"
 harness = "imagine"
 memory_max = "512M"
 env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }

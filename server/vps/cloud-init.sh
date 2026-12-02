@@ -23,7 +23,8 @@ cat <<EOF
 #   ADMIN_USER      your user on the server, e.g. upn
 #   SSH_PUBLIC_KEY  the whole line of that user's .pub file, in quotes,
 #                   e.g. "ssh-ed25519 AAAA... comment"
-#   BUZZ_DOMAIN     the community's domain, e.g. buzz.example.org
+#   BUZZ_DOMAIN     the first community's domain, e.g. buzz.example.org (more
+#                   later: buzz-server community add)
 #   OWNER_NPUB      the owner's public key, npub1... (nak key generate)
 # Plain ASCII only: some providers' recipe checks refuse anything else.
 hostname:

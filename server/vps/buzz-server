@@ -23,6 +23,15 @@
 #                             and the restic password into a password
 #                             manager: checks the passphrase, then shreds
 #                             it from this server
+#   buzz-server community list   the communities on this server, the home
+#                             one (the relay's own) first, with their agents
+#   buzz-server community add <domain>  a new community at <domain> (point
+#                             its DNS here first), owned by the server's owner
+#   buzz-server community agents <domain> <agent...>  copies of these agents
+#                             in that community: same key, sign-in and name
+#   buzz-server community remove <domain>  deletes that community for good:
+#                             its messages, members, media, repositories,
+#                             Folders and agent copies (asks for the domain)
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
 #                             they're on the main disk until then)
@@ -43,6 +52,10 @@ src="$HOME/src"
 state="${BUZZ_SERVER_STATE:-/var/lib/buzz-server}"
 setup_env="${BUZZ_SETUP_ENV:-/etc/buzz-server/setup.env}"
 server_env="$HOME/.config/buzz-server/.env"
+# Creates communities (the relay's RELAY_OPERATOR_PUBKEYS); on the data volume.
+operator_key="$HOME/.config/buzz-server/operator.key"
+# health.sh's alerts come from it, as DMs to the owner.
+status_key=/etc/buzz-agents/secrets/status.key
 homes=/var/lib/buzz-agents
 agents_bin=/opt/buzz-agents/bin/buzz-agents
 # Claude Code, as the adapter installs it (scripts/install.sh).
@@ -88,7 +101,7 @@ gated_units=(
   buzz-repo-files.service buzz-repo-files.socket
   buzz-admin-collect.service buzz-admin-job.service buzz-backup.service
 )
-gated_user_units=(buzz-cleanup.service buzz-health.service buzz-health-report.service)
+gated_user_units=(buzz-cleanup.service buzz-health.service)
 
 log() { echo "buzz-server: $*"; }
 die() { echo "buzz-server: $*" >&2; exit 1; }
@@ -454,8 +467,11 @@ image() {
 }
 
 # dns: wait until the domain points at this server.
-dns() {
-  local ip resolved waited=0
+dns() { wait_dns "$domain"; }
+
+# wait_dns <domain>: until it points at this server.
+wait_dns() {
+  local domain="$1" ip resolved waited=0
   ip="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
   while :; do
     resolved="$(getent ahostsv4 "$domain" | awk 'NR == 1 {print $1}' || true)"
@@ -472,9 +488,11 @@ env_file() {
     return
   fi
   log "server .env (secrets made here)"
+  local operator
+  mkdir -p "$(dirname "$server_env")"
+  operator="$(operator_pubkey)"
   (
     umask 077
-    mkdir -p "$(dirname "$server_env")"
     while IFS= read -r line; do
       while [[ $line =~ @hex([0-9]+)@ ]]; do
         line="${line/@hex${BASH_REMATCH[1]}@/$(openssl rand -hex "${BASH_REMATCH[1]}")}"
@@ -485,6 +503,7 @@ env_file() {
 # server/vps/buzz-server; the secrets were generated on this server.
 BUZZ_IMAGE=$(relay_image)
 BUZZ_MEDIA_GC=on
+BUZZ_DOMAINS="$domain"
 BUZZ_DOMAIN=$domain
 RELAY_URL=wss://$domain
 BUZZ_MEDIA_BASE_URL=https://$domain/media
@@ -503,7 +522,7 @@ BUZZ_PUSH_ENABLED=false
 BUZZ_PUSH_GATEWAY_DELIVERY_URL=https://push.buzz.xyz/v1/deliveries/apns
 RUST_LOG=buzz_relay=info,buzz_db=info,buzz_auth=info,buzz_pubsub=info,tower_http=info
 RELAY_OWNER_PUBKEY=$owner
-RELAY_OPERATOR_PUBKEYS=$owner
+RELAY_OPERATOR_PUBKEYS=$owner,$operator
 RELAY_OPERATOR_API_ORIGIN=https://$domain
 BUZZ_RELAY_PRIVATE_KEY=@hex32@
 BUZZ_GIT_HOOK_HMAC_SECRET=@hex32@
@@ -529,15 +548,7 @@ EOF
 stack() {
   log "stack"
   (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -3)
-  log "waiting for https://$domain (Let's Encrypt)"
-  for _ in $(seq 1 60); do
-    if curl -fsS -o /dev/null --max-time 10 "https://$domain/"; then
-      log "https://$domain answers with a trusted certificate"
-      return
-    fi
-    sleep 10
-  done
-  die "https://$domain didn't come up; see: cd ~/src/buzz-agents && server/up.sh logs caddy"
+  wait_https "$domain"
 }
 
 # The agents in agents.toml, as name<TAB>key file<TAB>command.
@@ -596,7 +607,7 @@ agents() {
 
 repofiles() {
   log "repository server"
-  (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="https://$domain" \
+  (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="$(origins)" \
     REPO_FILES_BUILT="$src/buzz-web/server/repo-files/dist/repo-files.mjs" \
     deploy/repo-files/install.sh --system | tail -2)
 }
@@ -611,6 +622,8 @@ timers() {
   install -m 644 "$src"/buzz-agents/systemd/user/buzz-*.service "$src"/buzz-agents/systemd/user/buzz-*.timer "$HOME/.config/systemd/user/"
   systemctl --user daemon-reload
   systemctl --user enable --now buzz-cleanup.timer
+  status_bot
+  systemctl --user enable --now buzz-health.timer
 }
 
 backups() {
@@ -786,12 +799,230 @@ sign_in() {
   log "signed in and started: ${started[*]}"
 }
 
+# The server's communities: BUZZ_DOMAINS in the server .env, the home one
+# (the relay's RELAY_URL, which it re-creates at every start) first. Any can
+# be removed: home moves to the next one first.
+env_get() { sed -n "s/^$1=//p" "$server_env" | tail -1 | tr -d '"'; }
+env_set() {
+  if grep -q "^$1=" "$server_env"; then
+    sed -i "s|^$1=.*|$1=$2|" "$server_env"
+  else
+    echo "$1=$2" >>"$server_env"
+  fi
+}
+domains() { env_get BUZZ_DOMAINS; }
+origins() {
+  local d out=()
+  for d in $(domains); do out+=("https://$d"); done
+  (IFS=,; echo "${out[*]}")
+}
+valid_domain() { [[ "$1" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "'$1' isn't a domain name"; }
+
+# Every setting that names the communities, from the list given (home
+# first), then what reads them restarts: the relay and Caddy (compose
+# recreates what changed), the repository server and the agents' API.
+apply_domains() {
+  local list=("$@") d origin=()
+  for d in "${list[@]}"; do origin+=("https://$d"); done
+  env_set BUZZ_DOMAINS "\"${list[*]}\""
+  # The relay's compose requires it (its own Caddyfile's); ours reads BUZZ_DOMAINS.
+  env_set BUZZ_DOMAIN "${list[0]}"
+  env_set RELAY_URL "wss://${list[0]}"
+  env_set BUZZ_MEDIA_BASE_URL "https://${list[0]}/media"
+  env_set BUZZ_MEDIA_SERVER_DOMAIN "${list[0]}"
+  env_set RELAY_OPERATOR_API_ORIGIN "https://${list[0]}"
+  env_set BUZZ_CORS_ORIGINS "$(IFS=,; echo "${origin[*]}")"
+  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-repo-files/env
+  (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2)
+  sudo systemctl restart buzz-repo-files.service buzz-agents-api.service
+}
+
+# The operator key creates communities: made here, on the data volume, and
+# listed in the relay's RELAY_OPERATOR_PUBKEYS beside the owner.
+operator_pubkey() {
+  [[ -f "$operator_key" ]] || (umask 077 && nak key generate >"$operator_key")
+  nak key public <"$operator_key"
+}
+
+# operator_call <method> <path> [json]: the relay's operator API at home,
+# signed (NIP-98) by the operator key; prints the answer, fails on an error.
+operator_call() {
+  local method="$1" path="$2" body="${3:-}" url tags auth out code
+  url="$(env_get RELAY_OPERATOR_API_ORIGIN)$path"
+  tags=(-t "u=$url" -t "method=$method" -t "nonce=$(openssl rand -hex 16)")
+  [[ -n "$body" ]] && tags+=(-t "payload=$(printf '%s' "$body" | sha256sum | cut -d' ' -f1)")
+  auth="$(NOSTR_SECRET_KEY="$(cat "$operator_key")" nak event -k 27235 -c '' "${tags[@]}" </dev/null 2>/dev/null | base64 -w0)"
+  out="$(mktemp)"
+  code="$(curl -sS -o "$out" -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' \
+    -H "Authorization: Nostr $auth" ${body:+--data "$body"} "$url")" || code=000
+  cat "$out"
+  rm -f "$out"
+  [[ "$code" == 2* ]]
+}
+
+# The status bot: health.sh's alerts come from it, as DMs to the owner in
+# the home community, so it's a member there.
+status_bot() {
+  local pub
+  if ! sudo test -f "$status_key"; then
+    sudo "$agents_bin" keygen status.key >/dev/null 2>&1
+    sudo chgrp buzz-agents-admin "$status_key"
+  fi
+  pub="$(sudo cat "$status_key" | nak key public)"
+  (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin add-member --pubkey "$pub") </dev/null >/dev/null 2>&1 || true
+}
+
+# wait_https <domain>: until Caddy answers there with a trusted certificate.
+wait_https() {
+  log "waiting for https://$1 (Let's Encrypt)"
+  for _ in $(seq 1 60); do
+    if curl -fsS -o /dev/null --max-time 10 "https://$1/"; then
+      log "https://$1 answers with a trusted certificate"
+      return
+    fi
+    sleep 10
+  done
+  die "https://$1 didn't come up; see: cd ~/src/buzz-agents && server/up.sh logs caddy"
+}
+
+setup_done() { [[ "$(cat "$state/step" 2>/dev/null)" == "done" ]] || die "setup hasn't finished; run: buzz-server setup"; }
+
+community_list() {
+  setup_done
+  local d first=1
+  for d in $(domains); do
+    if ((first)); then echo "$d  (home: the relay's own)"; else echo "$d"; fi
+    first=0
+    sudo python3 - /etc/buzz-agents/agents.toml "$d" <<'EOF'
+import sys, tomllib
+config, host = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
+names = [a["name"] for a in config.get("agent", []) if a.get("relay", "").split("://")[-1].rstrip("/") == host]
+print("  agents: " + (", ".join(names) or "none"))
+EOF
+  done
+}
+
+community_add() {
+  local new="${1:?usage: buzz-server community add <domain>}" list owner
+  setup_done
+  require_unlocked
+  valid_domain "$new"
+  read -ra list <<<"$(domains)"
+  [[ " ${list[*]} " != *" $new "* ]] || die "$new is already a community here"
+  wait_dns "$new"
+  sudo "$agents_bin" community add "wss://$new"
+  apply_domains "${list[@]}" "$new"
+  owner="$(env_get RELAY_OWNER_PUBKEY)"
+  operator_call POST /operator/communities \
+    "{\"host\":\"$new\",\"initial_owner_pubkey\":\"$owner\",\"create_only\":true}" >/dev/null ||
+    die "the relay didn't create $new (see above)"
+  wait_https "$new"
+  log "$new is a community, owned by the server's owner"
+  echo "Open it in the app: Add a community > https://$new (you're already its owner)."
+  echo "Agents there: buzz-server community agents $new <agent...> (e.g. opus sonnet)"
+}
+
+community_agents() {
+  local where="${1:?usage: buzz-server community agents <domain> <agent...>}" out made
+  shift
+  (($#)) || die "usage: buzz-server community agents <domain> <agent...>"
+  setup_done
+  require_unlocked
+  [[ " $(domains) " == *" $where "* ]] || die "$where isn't a community here (buzz-server community list)"
+  out="$(sudo "$agents_bin" community copy "wss://$where" "$@")" || die "no agents copied (see above)"
+  mapfile -t made <<<"$out"
+  sudo "$agents_bin" install | tail -2
+  "$agents_bin" restart "${made[@]}"
+  log "in $where: ${made[*]}, signed in as the agents they copy"
+  echo "Turn them on at https://$where: Settings > Server agents."
+}
+
+# The relay's deletion engine (buzz-admin deletions): the community's rows,
+# media and repositories. The request's own record stays a while (retention).
+relay_deletions() {
+  (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin deletions "$@") </dev/null 2>&1 |
+    grep -v '"event":"deletion_'
+}
+delete_community() {
+  local host="$1" by id stage
+  by="$(operator_pubkey)"
+  id="$(relay_deletions submit --host "$host" --requested-by "$by" --reason "buzz-server community remove" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')" || die "the relay refused to delete $host"
+  relay_deletions approve --approved-by "$by" "$id" >/dev/null || die "the deletion of $host ($id) wasn't approved"
+  stage="$(relay_deletions run "$id" | python3 -c 'import json, sys; print(json.load(sys.stdin)["stage"])')" ||
+    die "the deletion of $host ($id) stopped; see: buzz-admin deletions inspect $id"
+  log "$host deleted ($stage)"
+}
+
+community_remove() {
+  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer names name user
+  setup_done
+  require_unlocked
+  read -ra list <<<"$(domains)"
+  [[ " ${list[*]} " == *" $gone "* ]] || die "$gone isn't a community here (buzz-server community list)"
+  ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
+  for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
+  echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
+  echo "and its agent copies. Backups taken before now still hold it."
+  [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
+  read -rp "Type $gone to delete it: " answer
+  [[ "$answer" == "$gone" ]] || die "not deleted"
+
+  # Its agents: out of agents.toml, their units gone with install, then their
+  # workspaces and what the web app kept for them (the Unix user and its
+  # sign-ins stay with the key's other agents).
+  declare -A users=()
+  while IFS=$'\x1f' read -r name user _; do users[$name]="$user"; done < <(agent_info)
+  names="$(sudo "$agents_bin" community remove "wss://$gone")" || die "agents.toml unchanged (see above)"
+  sudo "$agents_bin" install | tail -1
+  for name in $names; do
+    user="${users[$name]:-}"
+    [[ -n "$user" ]] && sudo rm -rf "${homes:?}/${user:?}/workspaces/${name:?}"
+    sudo rm -f "/etc/buzz-agents/instructions/$name.md" "/etc/buzz-agents/instructions/$name.settings.json" \
+      "/etc/buzz-agents/auth/$name.removed"
+  done
+
+  # Home moves before the old one is deleted: the relay re-creates its
+  # RELAY_URL community at every start.
+  apply_domains "${rest[@]}"
+  [[ "$gone" == "${list[0]}" ]] && status_bot
+  delete_community "$gone"
+
+  # Its Folders and their list entries; the repository server's clones went
+  # when it restarted.
+  sudo rm -rf "/srv/buzz-folders/${gone:?}"
+  sudo python3 - /var/lib/buzz-folders/folders.json "$gone" <<'EOF'
+import json, os, sys
+path, host = sys.argv[1], sys.argv[2]
+if os.path.exists(path):
+    data = json.load(open(path))
+    data["folders"] = [f for f in data.get("folders", []) if f.get("community") != host]
+    tmp = path + ".tmp"
+    json.dump(data, open(tmp, "w"), indent=2)
+    st = os.stat(path)
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.replace(tmp, path)
+EOF
+  sudo systemctl restart buzz-repo-files.service
+  log "$gone removed; communities: ${rest[*]}"
+}
+
+community() {
+  case "${1:-}" in
+    list) community_list ;;
+    add) community_add "${2:-}" ;;
+    agents) shift; community_agents "$@" ;;
+    remove) community_remove "${2:-}" ;;
+    *) die "usage: buzz-server community list | add <domain> | agents <domain> <agent...> | remove <domain>" ;;
+  esac
+}
+
 status_line() {
   local step
   step="$(cat "$state/step" 2>/dev/null || echo "not started")"
   if [[ "$step" == "done" ]]; then
-    # shellcheck disable=SC1090
-    echo "set up for $(. "$setup_env" && echo "$BUZZ_DOMAIN")"
+    echo "set up; communities: $(domains 2>/dev/null)"
   elif systemctl is-active -q buzz-setup.service; then
     echo "setting up: $step"
   else
@@ -896,13 +1127,16 @@ erase_volume() {
 # Stops everything, shreds the sign-ins, keys and secrets, deletes the agents'
 # homes, the stack's data and the backups, then looks for anything left.
 wipe() {
-  local domain answer backup_dir left
+  local domain all answer backup_dir left
+  all="$(domains 2>/dev/null || true)"
   # shellcheck disable=SC1090
-  domain="$(. "$setup_env" 2>/dev/null && echo "${BUZZ_DOMAIN:-}")"
-  [[ -n "$domain" ]] || die "no BUZZ_DOMAIN in $setup_env"
-  echo "This deletes $domain for good: its community, messages, media, repositories,"
-  echo "backups, agents' keys and sign-ins. Nothing can be restored afterwards."
-  read -rp "Type $domain to wipe it: " answer
+  [[ -n "$all" ]] || all="$(. "$setup_env" 2>/dev/null && echo "${BUZZ_DOMAIN:-}")"
+  read -r domain _ <<<"$all"
+  [[ -n "$domain" ]] || die "no communities in $server_env or $setup_env"
+  echo "This deletes every community on this server for good: $all"
+  echo "Their messages, media, repositories, backups, agents' keys and sign-ins."
+  echo "Nothing can be restored afterwards."
+  read -rp "Type $domain (the home community) to wipe it: " answer
   [[ "$answer" == "$domain" ]] || die "not wiped"
   backup_dir="$(grep -m1 '^BACKUP_DIR=' "$server_env" 2>/dev/null | cut -d= -f2 || true)"
   backup_dir="${backup_dir:-/mnt/backup/buzz}"
@@ -915,8 +1149,6 @@ wipe() {
   if has_volume; then
     stop_buzz
     erase_volume
-  elif [[ -f "$server_env" ]]; then
-    (cd "$src/buzz-agents" && server/up.sh down -v 2>&1 | tail -1)
   fi
 
   log "shredding sign-ins, keys and secrets"
@@ -959,6 +1191,7 @@ case "${1:-}" in
   reboot) reboot_server ;;
   grow) grow ;;
   wipe) wipe ;;
+  community) shift; community "$@" ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

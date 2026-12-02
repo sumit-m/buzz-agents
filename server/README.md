@@ -22,8 +22,7 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
    cd systemd/user
    install -m 644 buzz-*.service buzz-*.timer ~/.config/systemd/user/
    systemctl --user daemon-reload
-   systemctl --user enable --now buzz-cleanup.timer \
-     buzz-health.timer buzz-health-report.timer
+   systemctl --user enable --now buzz-cleanup.timer buzz-health.timer
    ```
 6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
 7. The backup repository, once: `server/backup.sh --init`, then copy
@@ -66,7 +65,8 @@ from a dev machine.
    domain to point here, the server `.env` (secrets made here), the stack and
    Let's Encrypt, the agents (opus, sonnet, fable, grok, mage, imagine from
    [vps/agents.toml.in](vps/agents.toml.in), each with a new key, as
-   members), the Grok CLI, the repository server, timers, and the restic
+   members), the Grok CLI, the repository server, timers (health alerts as
+   DMs to the owner, from a status bot made here), and the restic
    repository. Log: `/var/log/buzz-setup.log`.
 4. SSH in: the login message (`buzz-server status`) shows the data
    volume's passphrase and the restic password: copy both into a password
@@ -108,6 +108,22 @@ Dashboard say when a reboot is needed; `buzz-server reboot`, then unlock.
 After a disk upgrade, `buzz-server grow` enlarges the volume, live. Losing
 the passphrase means a new server restored from the backups.
 
+**Several communities:** the server serves any number, each at its own
+domain with its own members, channels, media, repositories and Folders, all
+owned by the server's owner. Point the new domain's DNS here, then
+`buzz-server community add <domain>` (waits for DNS, gets its certificate,
+creates it on the relay with the operator key made at setup); add it in the
+app (Add a community; you're already its owner). `buzz-server community
+agents <domain> opus sonnet …` copies agents there (same key, sign-in and
+shown name); turn them on in that community's Settings → Server agents.
+`buzz-server community remove <domain>` deletes one for good (messages,
+members, media, repositories, Folders, its agent copies), after you type its
+domain; the last one can't go (`wipe`). The first in the list is the relay's
+home (`RELAY_URL`); removing it makes the next one home, so no community
+depends on the first. `buzz-server community list` shows them and their
+agents. Backups and Download cover every community, and a restore puts
+back all of them; one taken before a removal still holds the removed one.
+
 **Releases:** each repository's release workflow builds Linux x86_64 on
 every push to its default branch (a newer push cancels an older build; the
 newest 10 releases stay), and on a `server-*` tag (`server/release.sh
@@ -122,21 +138,12 @@ repository server). Keys, sign-ins, the `.env` and `agents.toml` stay as
 they are. github.com can serve the previous "latest" for a minute after a
 release; run it again if it finds nothing new.
 
-**Deleting a server:** run `buzz-server wipe` first (it asks you to type the
-domain). A provider may keep a deleted VM's disk: Euronodes archives one
+**Deleting a server:** run `buzz-server wipe` first (it lists the
+communities and asks you to type the home one). A provider may keep a deleted VM's disk: Euronodes archives one
 that lived a day or more. It stops everything, erases the data volume's
 key slots (nothing in it can be opened again, from any copy) and deletes
 it, shreds what's left outside it, deletes the backups, then checks that
-nothing token-like is left. On a server without the volume (deploy.sh),
-shredded blocks may survive in the provider's storage, so after deleting
-one, also revoke its Claude token.
-
-### From a dev machine (deploy.sh)
-
-The earlier route, kept until the GitHub one has built a server:
-`OWNER_PUBKEY=npub1… server/vps/deploy.sh upn@<ip> <domain> [step...]` ships
-this machine's builds and its agents' keys over SSH; `… update` ships
-changes. Its header lists the steps.
+nothing token-like is left.
 
 Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 443; UDP 443): ports Docker publishes skip `ufw`.
@@ -152,7 +159,7 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) and starts the stack again |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
-| `health.sh [--report]` | Every 15 minutes: relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). Posts to `HEALTH_CHANNEL` as the status bot when the findings change. `--report`: weekly sizes, Mondays |
+| `health.sh` | Every 15 minutes: each community's relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). When the findings change (a problem starts, or clears), the status bot DMs the owner in the home community; nothing while all is well. Sizes are on the Dashboard |
 
 Backups are one [restic](https://restic.net) repository, `BACKUP_DIR/restic`,
 encrypted with the password in `~/.config/buzz-server/restic-password`.

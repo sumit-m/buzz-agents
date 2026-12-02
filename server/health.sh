@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Health check for the Buzz server, run every 15 minutes by a timer:
-#   - the relay answers NIP-11 over HTTPS (through Caddy);
+#   - the relay answers NIP-11 over HTTPS (through Caddy) for every community;
 #   - every stack container is running, and healthy where it has a check;
 #   - every agent is running (`buzz-agents status`);
 #   - disk use of the filesystems holding $HOME, the backups and Docker
 #     (and a server's data volume):
 #     warning at DISK_WARN % (75), alert at DISK_ALERT % (90).
-# It posts to HEALTH_CHANNEL as the status bot only when the findings change
-# (a new problem, or recovery), so a lasting problem isn't repeated every run.
-# `--report` posts the weekly size report instead: media, git data, Postgres,
-# workspaces, backups, Docker images.
+# It sends the owner a DM as the status bot only when the findings change (a
+# new problem, or recovery), so a lasting problem isn't repeated every run and
+# nothing is sent while all is well. The DM is in the home community (the
+# relay's RELAY_URL).
 #
-# Settings come from the server .env: HEALTH_URL (https://$BUZZ_DOMAIN),
-# HEALTH_CHANNEL (channel UUID), HEALTH_KEY (the status bot's key file),
+# Settings come from the server .env: BUZZ_DOMAINS (every community),
+# RELAY_URL, RELAY_OWNER_PUBKEY (who gets the DMs), HEALTH_URL
+# (one URL to check instead), HEALTH_KEY (the status bot's key file),
 # HEALTH_CA (a CA bundle, for a private authority).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +24,16 @@ set -a
 . "$env_file"
 set +a
 agents_bin="${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin}"
-url="${HEALTH_URL:-https://${BUZZ_DOMAIN:-localhost}${CADDY_HTTPS_PORT:+:$CADDY_HTTPS_PORT}}"
+port="${CADDY_HTTPS_PORT:+:$CADDY_HTTPS_PORT}"
+port="${port/#:443/}"
+urls=()
+if [[ -n "${HEALTH_URL:-}" ]]; then
+  urls=("$HEALTH_URL")
+else
+  for domain in ${BUZZ_DOMAINS:-localhost}; do urls+=("https://$domain$port"); done
+fi
+home="${RELAY_URL:-wss://localhost}"
+home="https://${home#*://}"
 key_file="${HEALTH_KEY:-/etc/buzz-agents/secrets/status.key}"
 backups="${BACKUP_DIR:-$HOME/.local/share/buzz-backups}"
 disks=("$HOME" "$backups")
@@ -39,40 +49,44 @@ if [[ -n "${HEALTH_CA:-}" ]]; then
   curl_ca=(--cacert "$HEALTH_CA")
 fi
 
-post() {
-  if [[ -z "${HEALTH_CHANNEL:-}" || ! -r "$key_file" ]]; then
+# The DM with the owner, opened once per home community and kept.
+dm_channel() {
+  local file="$state_dir/health.dm" saved
+  saved="$(cat "$file" 2>/dev/null || true)"
+  if [[ "${saved%% *}" == "$home" && -n "${saved#* }" ]]; then
+    echo "${saved#* }"
+    return
+  fi
+  local opened
+  opened="$(BUZZ_PRIVATE_KEY="$(cat "$key_file")" BUZZ_RELAY_URL="$home" \
+    "$agents_bin/buzz" dms open --pubkey "$RELAY_OWNER_PUBKEY" 2>/dev/null |
+    python3 -c 'import json, sys; v = json.load(sys.stdin); print(v.get("dm_id") or "")' 2>/dev/null)"
+  [[ -n "$opened" ]] || return 1
+  echo "$home $opened" > "$file"
+  echo "$opened"
+}
+
+tell() {
+  local channel
+  if [[ -z "${RELAY_OWNER_PUBKEY:-}" || ! -r "$key_file" ]]; then
     printf '%s\n' "$1"
     return
   fi
-  BUZZ_PRIVATE_KEY="$(cat "$key_file")" BUZZ_RELAY_URL="$url" \
-    "$agents_bin/buzz" messages send --channel "$HEALTH_CHANNEL" --content "$1" > /dev/null ||
-    printf 'could not post: %s\n' "$1" >&2
+  if channel="$(dm_channel)" &&
+    BUZZ_PRIVATE_KEY="$(cat "$key_file")" BUZZ_RELAY_URL="$home" \
+      "$agents_bin/buzz" messages send --channel "$channel" --content "$1" > /dev/null; then
+    return
+  fi
+  rm -f "$state_dir/health.dm"
+  printf 'could not send: %s\n' "$1" >&2
 }
 
-human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1"; }
-
-if [[ "${1:-}" == "--report" ]]; then
-  size_of_volume() {
-    docker run --rm -v "buzz-prod_buzz-$1:/v:ro" --entrypoint du postgres:17-alpine -sb /v 2>/dev/null | cut -f1
-  }
-  report="**Weekly server size report**"$'\n'
-  for v in minio-data git-data postgres-data; do
-    report+="- ${v%-data}: $(human "$(size_of_volume "$v")")"$'\n'
-  done
-  report+="- agent homes: $(du -sh /var/lib/buzz-agents 2>/dev/null | cut -f1)"$'\n'
-  report+="- backups: $(du -sh "$backups" 2>/dev/null | cut -f1)"$'\n'
-  report+="- docker images: $(docker system df --format '{{.Type}} {{.Size}}' | awk '$1=="Images"{print $2}')"$'\n'
-  while read -r use target; do
-    report+="- disk $target: $use used"$'\n'
-  done < <(df --output=pcent,target "${disks[@]}" 2>/dev/null | tail -n +2 | sort -u -k2)
-  post "$report"
-  exit 0
-fi
-
 problems=()
-code="$(curl -sS "${curl_ca[@]}" -o /dev/null -w '%{http_code}' --max-time 10 \
-  -H 'Accept: application/nostr+json' "$url/" 2>/dev/null)"
-[[ "$code" == 200 ]] || problems+=("relay: NIP-11 at $url answered ${code:-nothing}")
+for url in "${urls[@]}"; do
+  code="$(curl -sS "${curl_ca[@]}" -o /dev/null -w '%{http_code}' --max-time 10 \
+    -H 'Accept: application/nostr+json' "$url/" 2>/dev/null)"
+  [[ "$code" == 200 ]] || problems+=("relay: NIP-11 at $url answered ${code:-nothing}")
+done
 
 while read -r name state health; do
   [[ "$name" == *minio-init* ]] && continue
@@ -117,11 +131,11 @@ last="$(cat "$state_dir/health.last" 2>/dev/null || true)"
 printf '%s' "$findings" > "$state_dir/health.last"
 if [[ "$findings" != "$last" ]]; then
   if [[ -z "$findings" ]]; then
-    post "**Server healthy again.** All checks pass."
+    tell "**Server healthy again.** All checks pass."
   else
     level=Warning
     ((${#problems[@]})) && level=Alert
-    post "**$level**"$'\n'"$(sed 's/^/- /' <<< "$findings")"
+    tell "**$level**"$'\n'"$(sed 's/^/- /' <<< "$findings")"
   fi
 fi
 [[ -z "$findings" ]] && echo "healthy" || printf '%s\n' "$findings"

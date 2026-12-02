@@ -139,12 +139,16 @@ Coding agents need a permission mode that never asks (`auto` or
 asks turns tool calls into refusals and the agent goes silent. A Claude
 agent's `effort` becomes Claude Code's `effortLevel` in its workspace.
 
-An agent works in the config's `relay` unless it names its own: `relay =
-"wss://…"` puts it in another community. One identity can serve several
-communities as separate entries with the same `key`, each its own unit with
-its own sessions, parallelism and workspace, under the same user;
-`display_name` keeps the name people see the same (`name` must be unique in
-the config). Add the key as a member of each community and of its channels.
+`communities` lists every community the server serves, as relay URLs, and
+each agent names its own with `relay` (one of them); no community is a
+default, so any can be removed. One identity can serve several communities as
+separate entries with the same `key`, each its own unit with its own sessions,
+parallelism and workspace, under the same user; `display_name` keeps the name
+people see the same (`name` must be unique in the config). Add the key as a
+member of each community and of its channels. `buzz-agents community add
+<relay>`, `community copy <relay> <agent...>` (same key and shown name, named
+`<agent>-<first label of the host>`) and `community remove <relay>` (the
+community and its agents) edit the config in place, keeping its comments.
 
 Each unit reads the config when it starts: after editing it, restart the
 agents it touches. A new agent or key also needs `sudo buzz-agents install`.
@@ -152,7 +156,7 @@ agents it touches. A new agent or key also needs `sudo buzz-agents install`.
 ### Grok
 
 The Grok Build CLI installs itself into the grok user's home and updates
-itself (on a VPS, `server/vps/deploy.sh` installs it); sign it in there once:
+itself (on a VPS, `buzz-server setup` installs it); sign it in there once:
 
 ```sh
 sudo -u buzz-grok -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash'
