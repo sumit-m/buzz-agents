@@ -31,7 +31,7 @@ model = "opus"                      # or sonnet, fable
 effort = "high"                     # low | medium | high | max
 # auto | bypassPermissions; any mode that still asks leaves the agent silent.
 permission_mode = "auto"
-memory_max = "3G"                   # the agent and everything it runs
+memory_max = "4G"                   # the agent and everything it runs
 secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from `claude setup-token`
 # Files a harness's own sign-in leaves in the agent's home. Without one (or a
 # `secrets` file) the agent isn't signed in: it exits cleanly and stays down.
@@ -41,7 +41,7 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from 
 # name = "codex"
 # relay = "wss://buzz.example.org"
 # harness = "codex"                 # command defaults to codex-acp on PATH
-# memory_max = "3G"
+# memory_max = "4G"
 
 # [[agent]]
 # name = "grok"
@@ -49,7 +49,7 @@ secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from 
 # harness = "custom"                # Grok Build CLI, spoken to over ACP
 # command = "~/.grok/bin/grok"      # in the grok user's home (README: Grok)
 # model = "grok-4.7"
-# memory_max = "3G"
+# memory_max = "4G"
 # env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
 
 # The same identity in another community (also listed in `communities`): its

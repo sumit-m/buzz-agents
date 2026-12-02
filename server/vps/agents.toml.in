@@ -17,7 +17,7 @@ harness = "claude"
 model = "opus"
 effort = "high"
 permission_mode = "auto"
-memory_max = "3G"
+memory_max = "4G"
 secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
@@ -27,7 +27,7 @@ harness = "claude"
 model = "sonnet"
 effort = "high"
 permission_mode = "auto"
-memory_max = "3G"
+memory_max = "4G"
 secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
@@ -37,7 +37,7 @@ harness = "claude"
 model = "fable"
 effort = "high"
 permission_mode = "auto"
-memory_max = "3G"
+memory_max = "4G"
 secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
 
 [[agent]]
@@ -47,7 +47,7 @@ harness = "custom"
 # Grok Build CLI, installed into the grok user's home by buzz-server setup.
 command = "~/.grok/bin/grok"
 model = "grok-4.7"
-memory_max = "3G"
+memory_max = "4G"
 # Stays down until `buzz-server sign-in grok`.
 requires = ["~/.grok/auth.json"]
 env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }
