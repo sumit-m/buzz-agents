@@ -24,10 +24,12 @@ set -euo pipefail
 opt=/opt/buzz-agents
 agents="$opt/bin/buzz-agents"
 NODE_VERSION="${NODE_VERSION:-24.18.0}"
-CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.63.0}"
-# The adapter's SDK pins an older Claude Code (0.3.220 = Claude Code 2.1.220),
-# whose auto mode fails on Sonnet; npm overrides raise it.
-CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.332}"
+# 0.95 and later speak the final ACP v2, whose initialize buzz-acp's doesn't
+# match yet.
+CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.94.0}"
+# Claude Code itself (the SDK's platform binary), raised past the adapter's
+# own pin with npm overrides.
+CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.336}"
 harnesses=(claude grok opencode mage imagine)
 
 src="${SRC:-$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/src}"
