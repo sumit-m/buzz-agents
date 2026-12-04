@@ -13,6 +13,7 @@
 //! 4. Users, homes, owners (by name) and units, as `install`.
 //! 5. The agents start; those waiting for a sign-in exit at once.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -88,8 +89,15 @@ pub async fn restore_agents(restored: &Path) -> Result<()> {
                 continue;
             }
             let to = store.join(login);
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
+            // The harness writes beside its login: folders its user's.
+            let mut dir = store.clone();
+            for part in Path::new(login).parent().into_iter().flat_map(Path::components) {
+                dir.push(part);
+                if !dir.exists() {
+                    std::fs::create_dir(&dir)?;
+                    chown(&dir, Some(user.uid), Some(user.gid))?;
+                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o2770))?;
+                }
             }
             std::fs::copy(&saved, &to)?;
             chown(&to, Some(user.uid), Some(user.gid))?;

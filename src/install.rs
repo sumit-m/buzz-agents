@@ -189,7 +189,26 @@ pub fn store(config: &Config, preset: &harnesses::Preset) -> Result<()> {
     let home = preset.store(&config.homes);
     system_user(&user, &home.to_string_lossy())?;
     let found = User::from_name(&user)?.context("just created")?;
-    directory(&home, found.uid, found.gid, 0o2771)
+    directory(&home, found.uid, found.gid, 0o2771)?;
+    reachable_logins(&home, &preset.logins())
+}
+
+/// Backups run as the admin, who can only keep a login they can reach: the
+/// folders down to each login traversable by anyone, never listable. The
+/// logins themselves keep their own modes.
+fn reachable_logins(home: &Path, logins: &[&str]) -> Result<()> {
+    for login in logins {
+        let mut dir = home.to_path_buf();
+        for part in Path::new(login).parent().into_iter().flat_map(Path::components) {
+            dir.push(part);
+            let Ok(meta) = std::fs::metadata(&dir) else { break };
+            let mode = meta.permissions().mode();
+            if meta.is_dir() && mode & 0o001 == 0 {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode | 0o001))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Owners by name, never by the numbers a restore brings back (IDs differ
@@ -288,4 +307,28 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
         bail!("{program} {} failed: {status}", args.join(" "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_in_a_private_folder_is_reachable_for_backups() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".local/share/opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        for d in [".local", ".local/share", ".local/share/opencode"] {
+            std::fs::set_permissions(home.path().join(d), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(dir.join("auth.json"), "{}").unwrap();
+        std::fs::set_permissions(dir.join("auth.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        reachable_logins(home.path(), &[".local/share/opencode/auth.json"]).unwrap();
+        for d in [".local", ".local/share", ".local/share/opencode"] {
+            let mode = std::fs::metadata(home.path().join(d)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o701, "{d}");
+        }
+        let login = std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(login, 0o600, "the login itself stays private");
+    }
 }
