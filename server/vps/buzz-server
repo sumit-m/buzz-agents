@@ -10,13 +10,14 @@
 #   buzz-server update [--now]  each repository's latest release, restarting
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released)
-#   buzz-server sign-in [--new-token] <agent>  signs the agent in and starts
-#                             it (an agent stays down until then). Claude
-#                             agents share one token (`claude setup-token`):
-#                             the first asks for it, the rest reuse it;
-#                             --new-token replaces it for all of them
-#   buzz-server status        setup's state, what to save and the sign-ins
-#                             still to do (the login message)
+#   buzz-server sign-in <harness>  installs a harness if missing and signs
+#                             it in (claude, grok, opencode, mage, imagine);
+#                             every model of it can then be picked for new
+#                             agents in the web app (Agents > New agent).
+#                             Again when its login expires: every agent of it
+#                             gets the new one
+#   buzz-server status        setup's state, what to save and each harness's
+#                             state (the login message)
 #   buzz-server unlock        after a boot: opens the encrypted data volume
 #                             (asks for its passphrase) and starts Buzz
 #   buzz-server saved         after copying the data volume's passphrase
@@ -27,19 +28,18 @@
 #                             one (the relay's own) first, with their agents
 #   buzz-server community add <domain>  a new community at <domain> (point
 #                             its DNS here first), owned by the server's owner
-#   buzz-server community agents <domain> <agent...>  copies of these agents
-#                             in that community: same key, sign-in and name
 #   buzz-server community remove <domain>  deletes that community for good:
 #                             its messages, members, media, repositories,
-#                             Folders and agent copies (asks for the domain)
+#                             Folders and agents (asks for the domain)
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
 #                             they're on the main disk until then)
 #   buzz-server reboot        reboots (for updates); unlock afterwards
 #   buzz-server grow          enlarges the data volume to the disk's free
 #                             space (after a disk upgrade), live
-#   buzz-server install [<utility>]  command-line tools for every agent,
-#                             outside the backups (no name: lists them):
+#   buzz-server install [<harness|utility>]  a harness without signing it in,
+#                             or command-line tools for every agent, outside
+#                             the backups (no name: lists both). Utilities:
 #                               media       ffmpeg, imagemagick, tesseract
 #                               python3     a shared Python 3 environment,
 #                                           first on the agents' PATH
@@ -48,13 +48,15 @@
 #                               sqlite3     sqlite3
 #                               gh          the GitHub CLI
 #                               playwright  Playwright with Chromium (headless)
-#   buzz-server uninstall <utility>  removes what its install added
+#   buzz-server uninstall <harness|utility>  removes what its install added;
+#                             a harness only once no agent uses it (delete
+#                             them in the web app first), with its login
 #   buzz-server wipe          before deleting the server: erases the data
 #                             volume and shreds every key, token and secret
 #   buzz-server help          this list
 #
 # Setup's steps, each safe to run again: fetch, volume, image, dns, env,
-# stack, agents, repofiles, timers, backups. Log: /var/log/buzz-setup.log
+# stack, agents, fileserver, timers, backups. Log: /var/log/buzz-setup.log
 # when run by the unit. State: /var/lib/buzz-server.
 set -euo pipefail
 
@@ -69,9 +71,8 @@ operator_key="$HOME/.config/buzz-server/operator.key"
 status_key=/etc/buzz-agents/secrets/status.key
 homes=/var/lib/buzz-agents
 agents_bin=/opt/buzz-agents/bin/buzz-agents
-# Claude Code, as the adapter installs it (scripts/install.sh).
-claude_cli=/opt/buzz-agents/claude/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude
-# repository → release asset
+# repository → release asset; mage-agent and grok-imagine-agent only once
+# their harness is installed.
 declare -A assets=(
   [buzz]=buzz-linux-x86_64.tar.gz
   [buzz-web]=buzz-web-linux.tar.gz
@@ -79,12 +80,12 @@ declare -A assets=(
   [mage-agent]=mage-agent-linux-x86_64.tar.gz
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
 )
-# The agents' releases carry their CLIs (mage-cli, grok-imagine-cli), so a
-# server needs no repository of those.
-repos=(buzz buzz-web buzz-agents mage-agent grok-imagine-agent)
-# The server needs these; an agent's repository that isn't public is
-# skipped: that agent stays without it.
+# The server's own; a harness's release carries its CLI (mage-cli,
+# grok-imagine-cli).
 required=(buzz buzz-web buzz-agents)
+declare -A harness_repo=([mage]=mage-agent [imagine]=grok-imagine-agent)
+harness_names=(claude grok opencode mage imagine)
+harness_bin=/opt/buzz-agents/bin/buzz-harness
 
 # The encrypted data volume: a sparse file with LUKS2 and ext4, whose
 # passphrase stays on this server only until `buzz-server saved`. Every path
@@ -101,15 +102,15 @@ data_paths=(
   /var/lib/buzz-agents /etc/buzz-agents
   /srv/buzz-folders /var/lib/buzz-folders
   /var/lib/buzz-admin /var/cache/buzz-admin
-  /var/cache/buzz-repo-files /etc/buzz-repo-files
+  /var/cache/buzz-files /etc/buzz-files
   "$HOME/.config/buzz-server"
 )
 # Skipped while the volume is closed (a drop-in each), so nothing writes to
 # the plain disk beneath the paths.
 gated_units=(
   containerd.service docker.service docker.socket
-  buzz-agent@.service buzz-agents-api.service buzz-agents-api.socket
-  buzz-repo-files.service buzz-repo-files.socket
+  buzz-agent@.service buzz-agents-api.service buzz-agents-api.socket buzz-agents-task.service
+  buzz-files.service buzz-files.socket
   buzz-admin-collect.service buzz-admin-job.service buzz-backup.service
 )
 gated_user_units=(buzz-cleanup.service buzz-health.service)
@@ -143,7 +144,7 @@ latest_tag() {
 # a private or missing one; any other failure (the network) stops.
 public_repos() {
   local repo err
-  for repo in "${repos[@]}"; do
+  for repo in "$@"; do
     if err="$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "https://github.com/$owner_repo/$repo" HEAD 2>&1 >/dev/null)"; then
       echo "$repo"
     elif [[ "$err" == *"could not read Username"* || "$err" == *"not found"* ]]; then
@@ -194,10 +195,20 @@ wait_for_builds() {
 # fetch: each repository's latest release into ~/src/<repo>, checked against
 # the release's SHA256SUMS, once no build is running. Prints the repositories
 # that changed.
+# The repositories this server takes: its own, and each installed harness's.
+wanted_repos() {
+  local id
+  echo "${required[@]}"
+  for id in "${!harness_repo[@]}"; do
+    [[ -d "$homes/buzz-signin-$id" ]] && echo "${harness_repo[$id]}"
+  done
+}
+
 fetch() {
-  local repo tag have tmp asset changed=() available list
+  local repo tag have tmp asset changed=() available list wanted
+  read -ra wanted <<<"$(if (($#)); then echo "$@"; else wanted_repos | xargs; fi)"
   # A command substitution, so public_repos stopping stops this too.
-  list="$(public_repos)"
+  list="$(public_repos "${wanted[@]}")"
   mapfile -t available <<<"$list"
   wait_for_builds "${available[@]}" >&2
   sudo install -d -o "$USER" "$state/releases"
@@ -392,7 +403,7 @@ volume() {
 stop_buzz() {
   local unit
   for unit in buzz-agents.target 'buzz-agent@*' buzz-agents-api.socket buzz-agents-api.service \
-    buzz-repo-files.socket buzz-repo-files.service buzz-admin-collect.timer buzz-admin-collect.service \
+    buzz-files.socket buzz-files.service buzz-admin-collect.timer buzz-admin-collect.service \
     docker.socket docker.service containerd.service; do
     sudo systemctl stop "$unit" 2>/dev/null || true
   done
@@ -402,7 +413,7 @@ stop_buzz() {
 # mounts their folders, then the agents.
 start_buzz() {
   local unit
-  for unit in buzz-agents-api.socket buzz-repo-files.socket; do
+  for unit in buzz-agents-api.socket buzz-files.socket; do
     systemctl is-enabled -q "$unit" 2>/dev/null && sudo systemctl start "$unit"
   done
   sudo systemctl start containerd.service docker.socket docker.service
@@ -562,65 +573,31 @@ stack() {
   wait_https "$domain"
 }
 
-# The agents in agents.toml, as name<TAB>key file<TAB>command.
-agent_rows() {
-  python3 - "$1" <<'EOF'
-import sys, tomllib
-for a in tomllib.load(open(sys.argv[1], "rb")).get("agent", []):
-    print(a["name"], a.get("key", a["name"] + ".key"), a.get("command", ""), sep="\t")
-EOF
-}
-
+# No agents and no harnesses: the owner signs in the harnesses wanted
+# (buzz-server sign-in) and creates agents in the web app.
 agents() {
   log "agents"
-  local config="$src/buzz-agents/agents.toml" name key command pub row rows
+  local config="$src/buzz-agents/agents.toml"
   if [[ ! -f "$config" ]]; then
     sed -e "s|@DOMAIN@|$domain|g" -e "s|@OWNER@|$owner|g" "$src/buzz-agents/server/vps/agents.toml.in" >"$config"
     log "agents.toml for $domain"
   fi
-  # Read once: commands in the loops (docker compose exec) would eat stdin.
-  mapfile -t rows < <(agent_rows "$config")
-  # A new key per agent, made here; install reads every key.
   sudo groupadd -f buzz-agents-admin
   sudo install -d -o root -g buzz-agents-admin -m 2770 /etc/buzz-agents/secrets
-  for row in "${rows[@]}"; do
-    IFS=$'\t' read -r name key command <<<"$row"
-    if ! sudo test -f "/etc/buzz-agents/secrets/$key"; then
-      sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" keygen "$key" >/dev/null 2>&1
-      sudo chgrp buzz-agents-admin "/etc/buzz-agents/secrets/$key"
-      log "new key $key for $name"
-    fi
-  done
-
   sudo "$src/buzz-agents/target/release/buzz-agents" --config "$config" install | tail -3
   cmp -s "$config" /etc/buzz-agents/agents.toml || log "/etc/buzz-agents/agents.toml differs from $config; not replaced"
   # A fresh login (sudo -u), so the admin group install just added applies.
   install_agents --no-restart
-
-  for row in "${rows[@]}"; do
-    IFS=$'\t' read -r name key command <<<"$row"
-    # The Grok Build CLI installs into its agent's home and updates itself.
-    # shellcheck disable=SC2088 # the literal value agents.toml holds
-    if [[ "$command" == '~/.grok/bin/grok' ]] && ! sudo test -x "$homes/buzz-$name/.grok/bin/grok"; then
-      sudo -u "buzz-$name" -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash' </dev/null >/dev/null
-      log "grok CLI for $name"
-    fi
-    pub="$(cat "/etc/buzz-agents/auth/${key%.key}.pub" 2>/dev/null || true)"
-    [[ "$pub" =~ ^[0-9a-f]{64}$ ]] || { log "no public key for $name"; continue; }
-    if (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin add-member --pubkey "$pub") </dev/null >/dev/null 2>&1; then
-      log "member $name"
-    else
-      log "member $name: buzz-admin refused (already a member?)"
-    fi
-  done
+  # Node: the file server runs on it, and the Claude adapter and Playwright.
+  sudo "$harness_bin" node
   sudo systemctl enable --now buzz-agents.target buzz-agents-api.socket 2>&1 | tail -2 || true
 }
 
-repofiles() {
+fileserver() {
   log "repository server"
   (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="$(origins)" \
-    REPO_FILES_BUILT="$src/buzz-web/server/repo-files/dist/repo-files.mjs" \
-    deploy/repo-files/install.sh --system | tail -2)
+    FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" \
+    deploy/files/install.sh --system | tail -2)
 }
 
 timers() {
@@ -658,7 +635,7 @@ setup() {
     mark fetch
     rerun_if_new "$(fetch)" setup
   fi
-  for step in volume image dns env_file stack agents repofiles timers backups; do
+  for step in volume image dns env_file stack agents fileserver timers backups; do
     mark "$step"
     "$step"
   done
@@ -701,8 +678,11 @@ update() {
   fi
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
   install_agents
+  # The installed harnesses: theirs to their latest (mage and imagine from
+  # the releases fetched above).
+  harness update
   if [[ "$changed" == *" buzz-web "* ]]; then
-    (cd "$src/buzz-web" && REPO_FILES_BUILT="$src/buzz-web/server/repo-files/dist/repo-files.mjs" deploy/repo-files/install.sh | tail -1)
+    (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
   fi
   "$agents_bin" status
 }
@@ -721,93 +701,31 @@ install_agents() {
   rm -f "$out"
 }
 
-# Each agent as name, Unix user, harness, command and the first sign-in
-# file it lacks (empty when signed in), as `buzz-agents run` checks; fields
-# split by \x1f, which read keeps apart when empty (tabs would merge).
-agent_info() {
-  sudo python3 - /etc/buzz-agents/agents.toml "$homes" <<'EOF'
-import os, sys, tomllib
-config, homes = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
-for a in config.get("agent", []):
-    user = "buzz-" + a.get("key", a["name"] + ".key").removesuffix(".key")
-    home = os.path.join(homes, user)
-    files = list(a.get("secrets", {}).values()) + [p.removeprefix("~/") for p in a.get("requires", [])]
-    missing = next((os.path.join(home, f) for f in files if not os.path.exists(os.path.join(home, f))), "")
-    print(a["name"], user, a["harness"], a.get("command", ""), missing, sep="\x1f")
-EOF
+harness_known() { [[ " ${harness_names[*]} " == *" $1 "* ]]; }
+
+# A harness's release (mage, imagine) into ~/src, for buzz-harness.
+harness_fetch() {
+  local repo="${harness_repo[$1]:-}"
+  [[ -n "$repo" ]] || return 0
+  fetch "$repo" >/dev/null
 }
 
-# put_token <token> <Unix user>: the agent's claude-token, never echoed.
-put_token() {
-  printf '%s\n' "$1" | sudo sh -c "umask 077; cat > '$homes/$2/claude-token.new' &&
-    chown '$2:buzz-agents-admin' '$homes/$2/claude-token.new' &&
-    chmod 640 '$homes/$2/claude-token.new' &&
-    mv '$homes/$2/claude-token.new' '$homes/$2/claude-token'"
+# buzz-harness as root, finding mage's and imagine's releases in ~/src.
+harness() {
+  sudo SRC="$src" "$harness_bin" "$@"
 }
 
 sign_in() {
-  local renew=""
-  [[ "${1:-}" == --new-token ]] && { renew=1; shift; }
+  local id="${1:-}"
   require_unlocked
-  local wanted="${1:?usage: buzz-server sign-in [--new-token] <agent>}" name user harness command missing found="" token entry
-  local signed=() started
-  while IFS=$'\x1f' read -r name user harness command missing; do
-    [[ "$harness" == claude && -z "$missing" ]] && signed+=("$name:$user")
-    [[ "$name" == "$wanted" ]] && found="$user $harness $command"
-  done < <(agent_info)
-  [[ -n "$found" ]] || die "no agent '$wanted' in /etc/buzz-agents/agents.toml"
-  read -r user harness command <<<"$found"
-  started=("$wanted")
-  case "$harness" in
-    claude)
-      # One token serves every Claude agent: the first sign-in asks for it,
-      # later ones reuse it. --new-token replaces it for every Claude agent
-      # that has one.
-      if [[ -z "$renew" && ${#signed[@]} -gt 0 ]]; then
-        entry="${signed[0]}"
-        token="$(sudo cat "$homes/${entry#*:}/claude-token")"
-        log "using the Claude token ${entry%%:*} has"
-      else
-        read -rsp "Claude token (from \`claude setup-token\`; Enter skips): " token
-        echo
-        [[ -n "$token" ]] || { log "skipped"; return; }
-        [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
-      fi
-      put_token "$token" "$user"
-      if [[ -n "$renew" ]]; then
-        for entry in "${signed[@]}"; do
-          [[ "${entry%%:*}" == "$wanted" ]] && continue
-          put_token "$token" "${entry#*:}"
-          started+=("${entry%%:*}")
-        done
-      fi
-      ;;
-    mage)
-      sudo test -x "$homes/$user/mage/mage" || die "$wanted: no mage CLI on this server (it comes with $owner_repo/mage-agent's release)"
-      read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
-      echo
-      [[ -n "$token" ]] || { log "skipped"; return; }
-      # shellcheck disable=SC2016 # expanded by the inner shell
-      sudo -u "$user" -H sh -c 'cd ~/mage && ./mage login --refresh-token "$1"' _ "$token"
-      ;;
-    imagine)
-      sudo test -x "$homes/$user/imagine/imagine" || die "$wanted: no imagine CLI on this server (it comes with $owner_repo/grok-imagine-agent's release)"
-      sudo -u "$user" -H sh -c 'cd ~/imagine && ./imagine login --no-browser --manual-paste'
-      ;;
-    custom)
-      # shellcheck disable=SC2088 # the literal value agents.toml holds
-      [[ "$command" == '~/.grok/bin/grok' ]] || die "$wanted: sign it in by hand (its command: $command)"
-      sudo -u "$user" -H "$homes/$user/.grok/bin/grok" login --device-auth
-      ;;
-    *) die "$wanted: sign it in by hand (harness $harness)" ;;
-  esac
-  while IFS=$'\x1f' read -r name user harness command missing; do
-    if [[ " ${started[*]} " == *" $name "* && -n "$missing" ]]; then
-      die "$name: still no $missing; the sign-in didn't finish"
-    fi
-  done < <(agent_info)
-  "$agents_bin" restart "${started[@]}"
-  log "signed in and started: ${started[*]}"
+  if [[ -z "$id" ]]; then
+    harness list
+    return
+  fi
+  harness_known "$id" || die "usage: buzz-server sign-in <${harness_names[*]// /|}>"
+  harness_fetch "$id"
+  harness sign-in "$id"
+  echo "Add $id agents in the web app: Agents > New agent > Server agent."
 }
 
 # The server's communities: BUZZ_DOMAINS in the server .env, the home one
@@ -843,9 +761,9 @@ apply_domains() {
   env_set BUZZ_MEDIA_SERVER_DOMAIN "${list[0]}"
   env_set RELAY_OPERATOR_API_ORIGIN "https://${list[0]}"
   env_set BUZZ_CORS_ORIGINS "$(IFS=,; echo "${origin[*]}")"
-  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-repo-files/env
+  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-files/env
   (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2)
-  sudo systemctl restart buzz-repo-files.service buzz-agents-api.service
+  sudo systemctl restart buzz-files.service buzz-agents-api.service
 }
 
 # The operator key creates communities: made here, on the data volume, and
@@ -935,22 +853,7 @@ community_add() {
   wait_https "$new"
   log "$new is a community, owned by the server's owner"
   echo "Open it in the app: Add a community > https://$new (you're already its owner)."
-  echo "Add agents with: buzz-server community agents $new $(agents_in "${list[0]}")"
-}
-
-community_agents() {
-  local where="${1:?usage: buzz-server community agents <domain> <agent...>}" out made
-  shift
-  (($#)) || die "usage: buzz-server community agents <domain> <agent...>"
-  setup_done
-  require_unlocked
-  [[ " $(domains) " == *" $where "* ]] || die "$where isn't a community here (buzz-server community list)"
-  out="$(sudo "$agents_bin" community copy "wss://$where" "$@")" || die "no agents copied (see above)"
-  mapfile -t made <<<"$out"
-  sudo "$agents_bin" install | tail -2
-  "$agents_bin" restart "${made[@]}"
-  log "in $where: ${made[*]}, signed in as the agents they copy"
-  echo "Turn them on at https://$where: Settings > Server agents."
+  echo "Add agents in the web app: Agents > New agent."
 }
 
 # The relay's deletion engine (buzz-admin deletions): the community's rows,
@@ -971,7 +874,7 @@ delete_community() {
 }
 
 community_remove() {
-  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer names name user
+  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer name
   setup_done
   require_unlocked
   read -ra list <<<"$(domains)"
@@ -984,19 +887,14 @@ community_remove() {
   read -rp "Type $gone to delete it: " answer
   [[ "$answer" == "$gone" ]] || die "not deleted"
 
-  # Its agents: out of agents.toml, their units gone with install, then their
-  # workspaces and what the web app kept for them (the Unix user and its
-  # sign-ins stay with the key's other agents).
-  declare -A users=()
-  while IFS=$'\x1f' read -r name user _; do users[$name]="$user"; done < <(agent_info)
-  names="$(sudo "$agents_bin" community remove "wss://$gone")" || die "agents.toml unchanged (see above)"
-  sudo "$agents_bin" install | tail -1
-  for name in $names; do
-    user="${users[$name]:-}"
-    [[ -n "$user" ]] && sudo rm -rf "${homes:?}/${user:?}/workspaces/${name:?}"
-    sudo rm -f "/etc/buzz-agents/instructions/$name.md" "/etc/buzz-agents/instructions/$name.settings.json" \
-      "/etc/buzz-agents/auth/$name.removed"
+  # Its agents, deleted as the web app deletes them: entry, settings,
+  # workspace, and the user, home and key unless another community's agent
+  # has the key.
+  for name in $(agents_in "$gone"); do
+    sudo "$agents_bin" delete-agent "$name" >/dev/null || die "couldn't delete agent $name (see above)"
+    log "deleted agent $name"
   done
+  sudo "$agents_bin" community remove "wss://$gone" >/dev/null || die "agents.toml unchanged (see above)"
 
   # Home moves before the old one is deleted: the relay re-creates its
   # RELAY_URL community at every start.
@@ -1020,7 +918,7 @@ if os.path.exists(path):
     os.chmod(tmp, st.st_mode & 0o7777)
     os.replace(tmp, path)
 EOF
-  sudo systemctl restart buzz-repo-files.service
+  sudo systemctl restart buzz-files.service
   log "$gone removed; communities: ${rest[*]}"
 }
 
@@ -1028,9 +926,8 @@ community() {
   case "${1:-}" in
     list) community_list ;;
     add) community_add "${2:-}" ;;
-    agents) shift; community_agents "$@" ;;
     remove) community_remove "${2:-}" ;;
-    *) die "usage: buzz-server community list | add <domain> | agents <domain> <agent...> | remove <domain>" ;;
+    *) die "usage: buzz-server community list | add <domain> | remove <domain>" ;;
   esac
 }
 
@@ -1046,29 +943,12 @@ status_line() {
   fi
 }
 
-# The sign-ins still to do.
+# Each harness's state, and where agents come from.
 signins() {
-  local name user harness command missing todo=() claude=()
-  [[ -f /etc/buzz-agents/agents.toml ]] || return 0
-  while IFS=$'\x1f' read -r name user harness command missing; do
-    [[ -n "$missing" ]] || continue
-    if [[ "$harness" == claude ]]; then claude+=("$name"); else todo+=("  buzz-server sign-in $name"); fi
-  done < <(agent_info)
-  if ((${#claude[@]})); then
-    local hint=()
-    for name in "${claude[@]}"; do
-      hint+=("  buzz-server sign-in $name")
-    done
-    hint[0]+="   (Claude: the first asks for your token, the rest reuse it; none yet? make one: $claude_cli setup-token)"
-    todo=("${hint[@]}" "${todo[@]}")
-  fi
-  if ((${#todo[@]})); then
-    echo "Sign in the agents (each starts once signed in):"
-    printf '%s\n' "${todo[@]}"
-    echo "Then turn them on in the web app: Settings > Server agents."
-  else
-    echo "Every agent is signed in."
-  fi
+  [[ -x "$harness_bin" ]] || return 0
+  echo "Harnesses (buzz-server sign-in <harness> installs and signs one in):"
+  harness list | sed 's/^/  /'
+  echo "Agents: the web app, Agents > New agent > Server agent."
 }
 
 # The secrets only a password manager should keep, shown until `saved`.
@@ -1159,8 +1039,8 @@ wipe() {
 
   log "stopping everything"
   sudo systemctl disable --now buzz-setup.service buzz-agents.target buzz-agents-api.socket \
-    buzz-backup.timer buzz-admin-collect.timer buzz-repo-files.socket 2>/dev/null || true
-  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-repo-files.service 2>/dev/null || true
+    buzz-backup.timer buzz-admin-collect.timer buzz-files.socket 2>/dev/null || true
+  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-files.service 2>/dev/null || true
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user disable --now buzz-cleanup.timer 2>/dev/null || true
   if has_volume; then
     stop_buzz
@@ -1171,13 +1051,13 @@ wipe() {
   sudo find "$homes" \( -name claude-token -o -name auth.json -o -name config.ini \
     -o -name '*.key' -o -name .credentials.json \) -type f -exec shred -u {} + 2>/dev/null || true
   sudo find /etc/buzz-agents/secrets -type f -exec shred -u {} + 2>/dev/null || true
-  for f in "$server_env" "$HOME/.config/buzz-server/restic-password" /etc/buzz-repo-files/env; do
+  for f in "$server_env" "$HOME/.config/buzz-server/restic-password" /etc/buzz-files/env; do
     sudo test -f "$f" && sudo shred -u "$f"
   done
 
   log "deleting the agents' homes, the backups and the stack's data"
   sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions \
-    /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-repo-files/*"
+    /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-files/*"
   sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
   sudo install -d "$state"
   sudo touch "$state/wiped"
@@ -1312,6 +1192,7 @@ uninstall_doc() {
 install_playwright() {
   local cache
   log "Playwright $playwright_version, with Chromium (headless) and the libraries it needs"
+  sudo "$harness_bin" node
   cache="$(mktemp -d)"
   sudo bash -c "umask 022 && install -d '$playwright_dir' && cd '$playwright_dir' &&
     PATH=/opt/buzz-agents/node/bin:\$PATH npm install --no-fund --no-audit --loglevel=error --cache '$cache' playwright@$playwright_version >/dev/null &&
@@ -1341,9 +1222,17 @@ utility() {
   setup_done
   require_unlocked
   if [[ -z "$what" ]]; then
+    echo "Harnesses:"
+    harness list | sed 's/^/  /'
+    echo "Utilities:"
     for name in "${utility_names[@]}"; do
-      if installed "$name"; then echo "$name  installed"; else echo "$name"; fi
+      if installed "$name"; then echo "  $name  installed"; else echo "  $name"; fi
     done
+    return
+  fi
+  if harness_known "$what"; then
+    [[ "$verb" == install ]] && harness_fetch "$what"
+    harness "$verb" "$what"
     return
   fi
   [[ " ${utility_names[*]} " == *" $what "* ]] || die "usage: buzz-server $verb <${utility_names[*]// /|}>"
@@ -1361,7 +1250,7 @@ case "${1:-}" in
     [[ "${2:-}" == --now ]] && export BUZZ_SERVER_NOW=1
     update
     ;;
-  sign-in) shift; sign_in "$@" ;;
+  sign-in) sign_in "${2:-}" ;;
   status) status ;;
   unlock) unlock ;;
   saved) saved ;;

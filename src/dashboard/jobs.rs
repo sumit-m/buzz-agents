@@ -225,19 +225,37 @@ async fn restore(paths: &Paths, snapshot: &str, status: &mut Status) -> Result<(
 
     status.step = 2;
     report(status)?;
-    let restored = as_admin(paths, "restore.sh", &[snapshot, "--yes"], Path::new("/")).await;
+    let restored = as_admin(
+        paths,
+        "restore.sh",
+        &[snapshot, "--yes", "--agents-later"],
+        Path::new("/"),
+    )
+    .await;
+    let tree = paths.backup_dir.join("restore");
 
     status.step = 3;
     report(status)?;
-    if !running.is_empty() {
-        let mut start = Command::new("systemctl");
-        start.arg("start").args(&running);
-        start.status().await.context("starting the agents")?;
+    // The agents as the snapshot had them (they start themselves); after a
+    // failed data restore, the ones that ran.
+    let agents = match &restored {
+        Ok(()) => crate::restore::restore_agents(&tree).await,
+        Err(_) => {
+            if !running.is_empty() {
+                let mut start = Command::new("systemctl");
+                start.arg("start").args(&running);
+                start.status().await.context("starting the agents")?;
+            }
+            Ok(())
+        }
+    };
+    if tree.exists() {
+        let _ = std::fs::remove_dir_all(&tree);
     }
     if restored.is_err() {
         status.step = 2;
     }
-    restored
+    restored.and(agents)
 }
 
 /// The agent units running now, to start again after the restore.

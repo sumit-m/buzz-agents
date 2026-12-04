@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
 # Restores the Buzz server from a backup.sh snapshot. This REPLACES the
-# stack's data (the relay database, media, git data, Caddy's certificates)
-# and the Folders with their list.
+# stack's data (the relay database, media, git data, Caddy's certificates),
+# the Folders with their list, and the agents: they come back as the
+# snapshot had them, and agents made since are deleted (buzz-agents
+# restore-agents, as root through sudo; it changes only the harnesses that
+# differ and keeps a staying harness's newer login).
 #
-#   server/restore.sh <snapshot> --yes [--config]
+#   server/restore.sh <snapshot> --yes [--config] [--agents-later]
 #
 # <snapshot>: latest, a snapshot ID, or a UTC date (YYYY-MM-DD: that day's
 # last snapshot); `server/restic.sh snapshots` lists them. The snapshot is
 # restored to a folder beside the repository first, so a failed read leaves
 # everything as it was.
 #
-# --config also puts back ~/.config/buzz-server and /etc/buzz-agents (for a
-# new machine, after `sudo buzz-agents install`); without it the current
-# config is kept. Files keep their owners' numeric IDs: on a new machine,
-# make the admin user, the agents and buzz-repo-files first.
+# --config also puts back ~/.config/buzz-server (a new machine); without it
+# the current one is kept. Owners come from names, not the snapshot's
+# numbers (IDs differ on a new machine): the Folders are the folder
+# server's (buzz-files:buzz-folders), the agents' files as `install` sets
+# them. --agents-later leaves the agents and the restored snapshot (in
+# BACKUP_DIR/restore) to the caller: the dashboard's restore job, as root.
+#
+# On a new machine: keep the restic password and repository access off the
+# server, point DNS at it, and stop the old server's agents first if it
+# still runs (two servers refreshing one harness login break it).
 #
 # Single files: server/restic.sh restore latest --include <path> --target out
 #
@@ -41,11 +50,12 @@ stack_volume() {
 
 wanted="${1:?snapshot: latest, an ID or YYYY-MM-DD}"
 shift
-yes=0 config=0
+yes=0 config=0 later=0
 for arg in "$@"; do
   case "$arg" in
     --yes) yes=1 ;;
     --config) config=1 ;;
+    --agents-later) later=1 ;;
     *) echo "unknown option $arg" >&2; exit 1 ;;
   esac
 done
@@ -73,7 +83,7 @@ clear_restored() {
 restic_image
 clear_restored
 mkdir -m 700 "$restored"
-trap clear_restored EXIT
+((later)) || trap clear_restored EXIT
 restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored
 [[ -s "$restored/staging/postgres.dump" ]] || {
   echo "snapshot $snapshot has no database dump" >&2
@@ -101,7 +111,6 @@ put_files() {
 if ((config)); then
   echo "config"
   put_back "$config_dir" "$config_dir"
-  put_back /etc/buzz-agents /etc/buzz-agents
 fi
 
 set -a
@@ -128,9 +137,20 @@ if [[ -d "$restored$folders" ]]; then
   put_back "$folders" "$folders" --replace
   put_files "/staging/sqlite$folders" "$folders"
   put_back "$folder_list" "$folder_list" --replace
+  # The folder server's, the agents' group's; never the snapshot's numbers.
+  owner="$(id -u buzz-files 2>/dev/null || echo 0):$(getent group buzz-folders | cut -d: -f3)"
+  as_root -v "$folders:$folders" -e owner="$owner" -e folders="$folders" "$restic_image" sh -euc '
+    chown -R "$owner" "$folders"
+    find "$folders" -mindepth 2 -type d -exec chmod 2770 {} +
+    find "$folders" -maxdepth 1 -type d -exec chmod 2755 {} +
+    find "$folders" -type f -exec chmod g+rw {} +'
 fi
 
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
+if ((!later)); then
+  echo "agents"
+  sudo "${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}" restore-agents "$restored"
+fi
 printf '{"at": "%s", "snapshot": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$snapshot" > "$BACKUP_DIR/last-restore"

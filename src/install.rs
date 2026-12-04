@@ -17,10 +17,11 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use nix::unistd::{chown, Gid, Group, Uid, User};
 
-use crate::config::{Config, Harness};
+use crate::config::Config;
 use crate::folders;
+use crate::harnesses;
 use crate::units::{
-    self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, TARGET, UNIT_DIR,
+    self, ADMIN_GROUP, API_SOCKET, API_UNIT, API_USER, POLKIT_RULE, TARGET, TASK_UNIT, UNIT_DIR,
 };
 
 pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Result<()> {
@@ -36,7 +37,7 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
     }
     let admins = Group::from_name(ADMIN_GROUP)?.context("admin group")?.gid;
     // Folders: agents get the group from their units, admins join it to read
-    // them. The folder server (buzz-web deploy/repo-files) owns the root.
+    // them. The folder server (buzz-web deploy/files) owns the root.
     group(folders::GROUP)?;
     if let Some(admin) = &admin {
         run("usermod", &["-aG", folders::GROUP, admin])?;
@@ -62,37 +63,12 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         );
     }
 
-    for user in config.users() {
-        let home = config.home_of(&user);
-        system_user(&user, &home.to_string_lossy())?;
-        let uid = User::from_name(&user)?.context("just created")?.uid;
-        directory(&home, uid, admins, 0o2770)?;
-    }
     system_user(API_USER, "/nonexistent")?;
     let api = User::from_name(API_USER)?.context("created above")?.uid;
     // Public: each key's public key, and the owner's attestation the API keeps.
     directory(&config.auth, api, admins, 0o2775)?;
     directory(&config.instructions, api, admins, 0o2775)?;
-    for agent in &config.agents {
-        let keys = nostr::Keys::parse(&config.read_secret(&agent.key_name())?)
-            .with_context(|| format!("key {}", agent.key_name()))?;
-        let path = config.auth.join(format!("{}.pub", agent.key_stem()));
-        write(&path, &format!("{}\n", keys.public_key().to_hex()))?;
-        chown(&path, Some(Uid::from_raw(0)), Some(admins))?;
-    }
-
-    // mage and imagine keep their binary beside the files they rewrite
-    // (config.ini, queue, logs): install.sh puts the binary there, the agent
-    // writes the rest.
-    for agent in &config.agents {
-        if matches!(agent.harness, Harness::Mage | Harness::Imagine) {
-            let user = config.user_for(agent);
-            let uid = User::from_name(&user)?.context("created above")?.uid;
-            let dir = config.home_of(&user).join(agent.harness.name());
-            directory(&dir, uid, admins, 0o2770)?;
-        }
-    }
-
+    owners_by_name(config, installed_config, admins, api)?;
     let unit_dir = Path::new(UNIT_DIR);
     write(
         &unit_dir.join("buzz-agent@.service"),
@@ -104,24 +80,8 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         &unit_dir.join(API_UNIT),
         &units::api_unit(config, installed_config),
     )?;
-    let wanted: Vec<String> = config
-        .agents
-        .iter()
-        .map(|a| units::unit_name(&a.name))
-        .collect();
-    for agent in &config.agents {
-        let dir = unit_dir.join(format!("{}.d", units::unit_name(&agent.name)));
-        std::fs::create_dir_all(&dir)?;
-        write(&dir.join("agent.conf"), &units::drop_in(config, agent))?;
-    }
-    let stale = stale_instances(unit_dir, &wanted)?;
-    for unit in &stale {
-        let _ = Command::new("systemctl")
-            .args(["disable", "--now", unit])
-            .status();
-        std::fs::remove_dir_all(unit_dir.join(format!("{unit}.d")))?;
-        println!("removed {unit}");
-    }
+    write(&unit_dir.join(TASK_UNIT), &units::task_unit(installed_config))?;
+    let wanted = agents(config, admins)?;
     write(
         Path::new(POLKIT_RULE),
         &units::polkit_rule(&[API_USER.to_string()]),
@@ -160,6 +120,104 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
         "installed {} agent unit(s); start them with `systemctl start {TARGET}`",
         wanted.len()
     );
+    Ok(())
+}
+
+/// The agents' side, also after the web app creates or deletes one
+/// (crate::task): a user and home per key, each preset's sign-in store, the
+/// public keys, a drop-in per agent and no units for agents gone. Returns
+/// the agents' units; the caller reloads systemd.
+pub fn agents(config: &Config, admins: Gid) -> Result<Vec<String>> {
+    for user in config.users() {
+        let home = config.home_of(&user);
+        system_user(&user, &home.to_string_lossy())?;
+        let uid = User::from_name(&user)?.context("just created")?.uid;
+        directory(&home, uid, admins, 0o2770)?;
+    }
+    for preset in harnesses::PRESETS {
+        if config.agents.iter().any(|a| a.harness == preset.harness) {
+            store(config, preset)?;
+        }
+    }
+    for agent in &config.agents {
+        let keys = nostr::Keys::parse(&config.read_secret(&agent.key_name())?)
+            .with_context(|| format!("key {}", agent.key_name()))?;
+        let path = config.auth.join(format!("{}.pub", agent.key_stem()));
+        write(&path, &format!("{}\n", keys.public_key().to_hex()))?;
+        chown(&path, Some(Uid::from_raw(0)), Some(admins))?;
+        // Where the store's folders are bound in.
+        if let Some(preset) = agent.preset() {
+            let user = User::from_name(&config.user_for(agent))?.context("created above")?;
+            let home = config.home_for(agent);
+            for dir in preset.shared {
+                let mut path = home.clone();
+                for part in Path::new(dir).components() {
+                    path.push(part);
+                    if !path.exists() {
+                        directory(&path, user.uid, user.gid, 0o700)?;
+                    }
+                }
+            }
+        }
+    }
+    let unit_dir = Path::new(UNIT_DIR);
+    let wanted: Vec<String> = config
+        .agents
+        .iter()
+        .map(|a| units::unit_name(&a.name))
+        .collect();
+    for agent in &config.agents {
+        let dir = unit_dir.join(format!("{}.d", units::unit_name(&agent.name)));
+        std::fs::create_dir_all(&dir)?;
+        write(&dir.join("agent.conf"), &units::drop_in(config, agent))?;
+    }
+    for unit in stale_instances(unit_dir, &wanted)? {
+        let _ = Command::new("systemctl")
+            .args(["disable", "--now", &unit])
+            .status();
+        std::fs::remove_dir_all(unit_dir.join(format!("{unit}.d")))?;
+        println!("removed {unit}");
+    }
+    Ok(wanted)
+}
+
+/// A harness's sign-in store: its keyless user and group, and a home only
+/// they and its agents (by the group) read. Others may pass through, so
+/// `status` sees whether the login is there.
+pub fn store(config: &Config, preset: &harnesses::Preset) -> Result<()> {
+    let user = harnesses::store_user(preset);
+    let home = preset.store(&config.homes);
+    system_user(&user, &home.to_string_lossy())?;
+    let found = User::from_name(&user)?.context("just created")?;
+    directory(&home, found.uid, found.gid, 0o2771)
+}
+
+/// Owners by name, never by the numbers a restore brings back (IDs differ
+/// on another machine): the config and keys root's and the admins', what
+/// the API writes the API's.
+fn owners_by_name(config: &Config, installed_config: &Path, admins: Gid, api: Uid) -> Result<()> {
+    let root = Uid::from_raw(0);
+    if installed_config.exists() {
+        chown(installed_config, Some(root), Some(admins))?;
+    }
+    for (dir, owner, mode) in [
+        (&config.secrets, root, Some(0o640)),
+        (&config.auth, api, None),
+        (&config.instructions, api, None),
+    ] {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let owner = if path.extension().is_some_and(|e| e == "pub") { root } else { owner };
+            chown(&path, Some(owner), Some(admins))?;
+            if let Some(mode) = mode {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+            }
+        }
+    }
     Ok(())
 }
 

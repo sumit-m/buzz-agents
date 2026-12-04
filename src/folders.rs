@@ -1,6 +1,6 @@
 //! Folders: shared, unversioned directories bound to a channel, for data that
 //! doesn't belong in git. Members make, bind and delete them in the web app;
-//! the web client's folder server (buzz-web `server/repo-files/folders.ts`)
+//! the web client's folder server (buzz-web `server/files/folders.ts`)
 //! keeps their list (the config's `folders`) and their directories,
 //! `<root>/<community>/<name>/`, all of the `buzz-folders` group, which every
 //! agent's unit adds. buzz-acp tells an agent the Folders of the turn's
@@ -35,6 +35,56 @@ pub struct Folder {
 #[derive(Debug, Default, Deserialize)]
 pub struct Registry {
     pub folders: Vec<Folder>,
+}
+
+/// Who owns every Folder file: the web client's file server, never the
+/// agent that wrote it (who wrote what isn't tracked).
+pub const OWNER: &str = "buzz-files";
+
+/// Every Folder file `OWNER`'s and the group's, readable and writable by the
+/// group, whatever an agent or a restore left: the root and each
+/// community's folder 2755, Folders and their folders 2770. Root; the
+/// collector runs it every minute, so a file an agent wrote 640 is shared
+/// again shortly.
+pub fn normalize() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (Some(owner), Some(group)) = (
+        nix::unistd::User::from_name(OWNER)?.map(|u| u.uid.as_raw()),
+        nix::unistd::Group::from_name(GROUP)?.map(|g| g.gid.as_raw()),
+    ) else {
+        return Ok(());
+    };
+    fn walk(path: &Path, depth: usize, owner: u32, group: u32) -> Result<()> {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Ok(());
+        };
+        if meta.file_type().is_symlink() {
+            return Ok(());
+        }
+        if meta.uid() != owner || meta.gid() != group {
+            nix::unistd::chown(
+                path,
+                Some(nix::unistd::Uid::from_raw(owner)),
+                Some(nix::unistd::Gid::from_raw(group)),
+            )?;
+        }
+        let mode = meta.mode() & 0o7777;
+        let wanted = match (meta.is_dir(), depth) {
+            (true, 0 | 1) => 0o2755,
+            (true, _) => mode | 0o2770,
+            (false, _) => mode | 0o660,
+        };
+        if wanted != mode {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))?;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                walk(&entry?.path(), depth + 1, owner, group)?;
+            }
+        }
+        Ok(())
+    }
+    walk(Path::new(ROOT), 0, owner, group)
 }
 
 pub fn root() -> PathBuf {

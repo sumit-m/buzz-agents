@@ -30,6 +30,8 @@ fn default_about(agent: &Agent) -> String {
     let what = match agent.harness {
         Harness::Claude => "Claude Code",
         Harness::Codex => "Codex",
+        Harness::Grok => "Grok",
+        Harness::Opencode => "OpenCode",
         Harness::Mage => "mage image generation",
         Harness::Imagine => "Grok Imagine images and videos",
         Harness::Custom => "An agent",

@@ -19,6 +19,7 @@ pub const TARGET: &str = "buzz-agents.target";
 pub const API_USER: &str = "buzz-agents-api";
 pub const API_SOCKET: &str = "buzz-agents-api.socket";
 pub const API_UNIT: &str = "buzz-agents-api.service";
+pub const TASK_UNIT: &str = "buzz-agents-task.service";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-buzz-agents.rules";
 pub const BIN: &str = "/opt/buzz-agents/bin/buzz-agents";
@@ -100,13 +101,54 @@ LoadCredential={key}:{secrets}/{key}
         key = agent.key_name(),
         secrets = config.secrets.display(),
     );
-    if let Some(max) = &agent.memory_max {
+    if let Some(max) = agent
+        .memory_max
+        .as_deref()
+        .or(agent.preset().map(|p| p.memory_max))
+    {
         text.push_str(&format!(
             "MemoryMax={}\n",
             parse_size(max).expect("validated")
         ));
     }
+    // The harness's sign-in, from its store: copied in as root before each
+    // start, its rewritten folders bound in (crate::harnesses).
+    if let Some(preset) = agent.preset() {
+        let store = preset.store(&config.homes);
+        let home = config.home_of(&user);
+        text.push_str(&format!(
+            "SupplementaryGroups={group}\nExecStartPre=+{BIN} --config {config} hand-over {name}\n",
+            group = crate::harnesses::store_user(preset),
+            config = default_config_path().display(),
+            name = agent.name,
+        ));
+        for dir in preset.shared {
+            text.push_str(&format!(
+                "BindPaths=-{}:{}\n",
+                store.join(dir).display(),
+                home.join(dir).display()
+            ));
+        }
+    }
     text
+}
+
+/// The web app's work that needs root, one request at a time: live asks as a
+/// harness's sign-in user, and creating, editing and deleting agents
+/// (crate::task). The API writes the request and starts it.
+pub fn task_unit(config_path: &Path) -> String {
+    format!(
+        "# Written by `buzz-agents install`: the web app's agent changes.
+[Unit]
+Description=Buzz agents task
+
+[Service]
+Type=oneshot
+ExecStart={BIN} --config {config} task
+TimeoutStartSec=15min
+",
+        config = config_path.display(),
+    )
 }
 
 /// systemd holds the API's socket; only Caddy (which mounts its folder) and
@@ -284,7 +326,7 @@ polkit.addRule(function (action, subject) {{
   var unit = action.lookup(\"unit\") || \"\";
   var verb = action.lookup(\"verb\") || \"\";
   var ours = unit.indexOf(\"buzz-agent@\") == 0 || unit == \"{TARGET}\" || unit == \"{API_UNIT}\"
-    || unit == \"{collect}\" || unit == \"{job}\";
+    || unit == \"{collect}\" || unit == \"{job}\" || unit == \"{task}\";
   var verbs = [\"start\", \"stop\", \"restart\", \"try-restart\"];
   if (ours && verbs.indexOf(verb) >= 0 && (subject.isInGroup(\"{ADMIN_GROUP}\"){others})) {{
     return polkit.Result.YES;
@@ -293,6 +335,7 @@ polkit.addRule(function (action, subject) {{
 ",
         collect = crate::dashboard::COLLECT_UNIT,
         job = crate::dashboard::JOB_UNIT,
+        task = TASK_UNIT,
     )
 }
 
@@ -314,6 +357,9 @@ pub struct AgentStatus {
     pub last_exit: Option<String>,
     pub updated: bool,
     pub memory: Usage,
+    /// Why it isn't meant to run: not added in the web app yet, disabled,
+    /// or its harness isn't signed in. None: it should be running.
+    pub waiting: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -393,6 +439,23 @@ fn status_of(
             peak: number(props, "MemoryPeak").filter(|&m| m < u64::MAX),
             max: limit,
         },
+        waiting: None,
+    }
+}
+
+/// Why `agent` isn't meant to run, if so (what `run` refuses on).
+pub fn waiting(config: &Config, agent: &crate::config::Agent) -> Option<String> {
+    if config.attestation_of(agent).is_none() {
+        return Some("not added in the web app".into());
+    }
+    if config.disabled_marker(agent).exists() {
+        return Some("disabled".into());
+    }
+    match agent.preset() {
+        Some(preset) if !preset.is_signed_in(&config.homes) => {
+            Some(format!("{} not signed in", preset.id))
+        }
+        _ => None,
     }
 }
 
@@ -446,8 +509,9 @@ pub async fn status(config: &Config) -> Result<Vec<AgentStatus>> {
         .agents
         .iter()
         .zip(blocks)
-        .map(|(agent, props)| {
-            status_of(
+        .map(|(agent, props)| AgentStatus {
+            waiting: waiting(config, agent),
+            ..status_of(
                 &agent.name,
                 agent.harness.name(),
                 &props,
@@ -538,9 +602,10 @@ pub fn format_table(statuses: &[AgentStatus]) -> String {
         "| Agent | State | Up | Restarts | Memory | Last exit |\n|---|---|---|---|---|---|\n",
     );
     for s in statuses {
-        let state = match (s.state.as_str(), s.updated) {
-            ("running", true) => "running (update pending)".into(),
-            (state, _) => state.to_string(),
+        let state = match (s.state.as_str(), s.updated, &s.waiting) {
+            ("running", true, _) => "running (update pending)".into(),
+            (state, _, Some(why)) if state != "running" => format!("{state}: {why}"),
+            (state, _, _) => state.to_string(),
         };
         let up = s
             .since

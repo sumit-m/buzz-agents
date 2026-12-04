@@ -4,13 +4,20 @@
 //! `/server-agents/` to. Every request is signed by the owner (NIP-98), and
 //! its Host names the community.
 //!
+//!   GET  /server-agents/harnesses                 each harness and its state
+//!   GET  /server-agents/harnesses/<id>/offer[?model=]  what it offers now:
+//!        models and modes, a model's effort levels (a live ask)
 //!   GET  /server-agents/agents                    the community's agents
+//!   POST /server-agents/agents                    `{"name", "harness", "model",
+//!        "mode", "effort"}`: a new agent here; `{"name", "pubkey"}`
 //!   POST /server-agents/agents/<pubkey>/activate  `{"auth": [...]}`: keeps the
 //!        owner's attestation of the agent's key and restarts its agents
-//!   POST /server-agents/agents/<pubkey>/profile   `{"name", "picture"}`:
-//!        refused unless unchanged (names live in agents.toml)
-//!   POST /server-agents/agents/<pubkey>/remove    stops the community's agent
-//!        and keeps it off (`<agent>.removed`) until it is added again
+//!   POST /server-agents/agents/<pubkey>/edit      `{"model", "mode",
+//!        "displayName", "about", "memoryMax"}`: for every agent of the key
+//!   POST /server-agents/agents/<pubkey>/delete    deletes it from the server;
+//!        `{"copyLeft"}`: the key stays for its agent in another community
+//!   POST /server-agents/agents/<pubkey>/disable   stops it and keeps it off
+//!   POST /server-agents/agents/<pubkey>/enable    lets it run and starts it
 //!   GET  /server-agents/agents/<pubkey>/runtime   its unit's state and how it
 //!        is set up
 //!   POST /server-agents/agents/<pubkey>/restart   restarts it
@@ -25,6 +32,9 @@
 //!   POST /server-agents/agents/<pubkey>/settings  the same: kept for every
 //!        agent with the key, restarting those that run
 //!   GET  /server-agents/agents/<pubkey>/log?lines=N  the tail of its journal
+//!
+//! Work that needs root (asks, create, edit, delete) goes to the task unit
+//! (crate::task), one request at a time.
 //!
 //! It also answers the owner's dashboard, `/server-admin/`
 //! (`crate::dashboard::api`). The owner is the community's in the relay
@@ -54,13 +64,37 @@ use serde_json::json;
 use tokio::net::UnixListener;
 use tracing::{info, warn};
 
-use crate::capabilities;
 use crate::config::{Agent, Config};
 use crate::dashboard::api::{self as admin, Answer};
 use crate::settings::{self, Settings};
 use crate::units::{self, Selection};
 
 const PREFIX: &str = "/server-agents/agents";
+const HARNESSES: &str = "/server-agents/harnesses";
+
+/// One task at a time: it is a single unit with one request file.
+static TASK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Hands `request` to the task unit and waits for its answer.
+async fn task(request: &crate::task::Request) -> Result<serde_json::Value, Refusal> {
+    let _one = TASK.lock().await;
+    let result = Path::new(crate::task::RESULT);
+    let _ = std::fs::remove_file(result);
+    crate::dashboard::server::write_json(Path::new(crate::task::REQUEST), request, 0o644)?;
+    let status = tokio::process::Command::new("systemctl")
+        .args(["start", units::TASK_UNIT])
+        .status()
+        .await
+        .context("running systemctl")?;
+    let answer: Option<serde_json::Value> = crate::dashboard::server::read_json(result);
+    match answer {
+        Some(answer) => match answer.get("error").and_then(|e| e.as_str()) {
+            Some(error) => Err(Refusal::new(StatusCode::CONFLICT, error)),
+            None => Ok(answer["ok"].clone()),
+        },
+        None => Err(anyhow::anyhow!("the task unit didn't answer ({status})").into()),
+    }
+}
 const MAX_BODY: usize = 64 * 1024;
 
 pub async fn serve(config_path: PathBuf, socket: Option<PathBuf>) -> Result<()> {
@@ -248,9 +282,39 @@ async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply
             .map(answer)
             .map_err(|admin::Refused(status, message)| Refusal(status, message));
     }
+    if let Some(rest) = path.strip_prefix(HARNESSES) {
+        return harnesses(&method, rest, &target).await.map(boxed);
+    }
     agents(&config, &host, &method, &target, path, &body)
         .await
         .map(boxed)
+}
+
+async fn harnesses(
+    method: &Method,
+    rest: &str,
+    target: &str,
+) -> Result<Response<Full<Bytes>>, Refusal> {
+    let segments: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
+    let request = match (method, segments.as_slice()) {
+        (&Method::GET, [""]) => crate::task::Request::Harnesses,
+        (&Method::GET, [id, "offer"]) => crate::task::Request::Ask {
+            harness: id.to_string(),
+            model: query(target, "model"),
+        },
+        _ => return Err(Refusal::new(StatusCode::NOT_FOUND, "no such route")),
+    };
+    Ok(reply(StatusCode::OK, &task(&request).await?))
+}
+
+/// A query parameter, percent-decoded.
+fn query(target: &str, name: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    let url = Url::parse(&format!("https://x/?{query}")).ok()?;
+    url.query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty())
 }
 
 async fn agents(
@@ -275,17 +339,24 @@ async fn agents(
     let segments: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     match (&method, segments.as_slice()) {
         (&Method::GET, [""]) => Ok(reply(StatusCode::OK, &listing(config, &here))),
+        (&Method::POST, [""]) => create(config, &host, body).await,
         (&Method::POST, [pubkey, "activate"]) => {
             let agents = with_pubkey(config, &here, pubkey)?;
             activate(config, agents[0], pubkey, body).await
         }
-        (&Method::POST, [pubkey, "profile"]) => {
+        (&Method::POST, [pubkey, "edit"]) => {
             let agents = with_pubkey(config, &here, pubkey)?;
-            profile(agents[0], body)
+            edit(agents[0], body).await
         }
-        (&Method::POST, [pubkey, "remove"]) => {
+        (&Method::POST, [pubkey, "delete"]) => {
             let agents = with_pubkey(config, &here, pubkey)?;
-            take_out(config, agents[0]).await
+            let name = agents[0].name.clone();
+            let found = task(&crate::task::Request::Delete { name }).await?;
+            Ok(reply(StatusCode::OK, &found))
+        }
+        (&Method::POST, [pubkey, verb @ ("disable" | "enable")]) => {
+            let agents = with_pubkey(config, &here, pubkey)?;
+            switch(config, agents[0], *verb == "enable").await
         }
         (&Method::GET, [pubkey, "runtime"]) => {
             let agents = with_pubkey(config, &here, pubkey)?;
@@ -419,6 +490,81 @@ struct Activation {
     auth: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct Creation {
+    name: String,
+    harness: String,
+    model: Option<String>,
+    mode: Option<String>,
+    effort: Option<String>,
+}
+
+/// A new agent in this community; the web app activates it next.
+async fn create(config: &Config, host: &str, body: &[u8]) -> Result<Response<Full<Bytes>>, Refusal> {
+    let wanted: Creation = serde_json::from_slice(body)
+        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+    let relay = config
+        .communities
+        .iter()
+        .find(|relay| relay_host(relay) == host)
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "not a community on this server"))?
+        .clone();
+    let found = task(&crate::task::Request::Create {
+        relay,
+        name: wanted.name,
+        harness: wanted.harness,
+        model: wanted.model.filter(|m| !m.is_empty()),
+        mode: wanted.mode.filter(|m| !m.is_empty()),
+        effort: wanted.effort.filter(|m| !m.is_empty()),
+    })
+    .await?;
+    Ok(reply(StatusCode::OK, &found))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Edit {
+    model: Option<String>,
+    mode: Option<String>,
+    display_name: Option<String>,
+    about: Option<String>,
+    memory_max: Option<String>,
+}
+
+async fn edit(agent: &Agent, body: &[u8]) -> Result<Response<Full<Bytes>>, Refusal> {
+    let wanted: Edit = serde_json::from_slice(body)
+        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+    task(&crate::task::Request::Edit {
+        name: agent.name.clone(),
+        model: wanted.model,
+        mode: wanted.mode,
+        display_name: wanted.display_name,
+        about: wanted.about,
+        memory_max: wanted.memory_max,
+    })
+    .await?;
+    Ok(done())
+}
+
+/// Disable keeps it off across restarts and updates (`run` refuses while
+/// the marker is there); Enable starts it again.
+async fn switch(config: &Config, agent: &Agent, on: bool) -> Result<Response<Full<Bytes>>, Refusal> {
+    let marker = config.disabled_marker(agent);
+    if on {
+        if marker.exists() {
+            std::fs::remove_file(&marker)
+                .with_context(|| format!("removing {}", marker.display()))?;
+        }
+        units::restart(config, &Selection::Names(vec![agent.name.clone()])).await?;
+        info!("{}: enabled in the web app", agent.name);
+    } else {
+        write_public(&marker, "disabled in the web app")?;
+        units::stop(&agent.name).await?;
+        info!("{}: disabled in the web app", agent.name);
+    }
+    Ok(done())
+}
+
 async fn activate(
     config: &Config,
     agent: &Agent,
@@ -438,13 +584,6 @@ async fn activate(
         write_public(&path, &tag)?;
         info!("{}: owner attestation kept", agent.key_stem());
     }
-    let removed = config.removed_marker(agent);
-    let returning = removed.exists();
-    if returning {
-        std::fs::remove_file(&removed)
-            .with_context(|| format!("removing {}", removed.display()))?;
-        info!("{}: added again", agent.name);
-    }
     // Every agent of this key, in any community, carries it from its next
     // start; one already carrying it needs no restart.
     let names: Vec<String> = config
@@ -453,19 +592,9 @@ async fn activate(
         .filter(|a| a.key_stem() == agent.key_stem())
         .map(|a| a.name.clone())
         .collect();
-    if !unchanged || returning {
+    if !unchanged {
         units::restart(config, &Selection::Names(names)).await?;
     }
-    Ok(done())
-}
-
-/// Deleted in the web app: the community archived it there, so it stops and
-/// stays off (`run` refuses while the marker is kept) until it is added
-/// again. Its key, home and config stay for the admin.
-async fn take_out(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>, Refusal> {
-    write_public(&config.removed_marker(agent), "removed in the web app")?;
-    units::stop(&agent.name).await?;
-    info!("{}: removed in the web app", agent.name);
     Ok(done())
 }
 
@@ -473,20 +602,24 @@ async fn take_out(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>
 #[serde(rename_all = "camelCase")]
 struct Runtime {
     status: units::AgentStatus,
-    /// Deleted in the web app and kept off until added again.
-    removed: bool,
+    /// Disabled in the web app: kept off until enabled.
+    disabled: bool,
     harness: &'static str,
+    /// The harness has a preset: the web app can ask what it offers.
+    preset: bool,
     command: String,
     acp: String,
     model: Option<String>,
     permission_mode: Option<String>,
     memory_max: Option<String>,
+    display_name: Option<String>,
+    about: Option<String>,
+    /// Another community's agent has its key: Delete leaves the key, user
+    /// and home to it.
+    shared_key: bool,
     /// The owner's settings over agents.toml.
     #[serde(flatten)]
     settings: settings::Effective,
-    /// The levels the harness offers for its model, as it last reported
-    /// them; empty when it offers none or hasn't reported yet.
-    effort_levels: Vec<serde_json::Value>,
 }
 
 /// `env` as the agent's `run` sets it: the agent's own over the config's.
@@ -509,38 +642,26 @@ async fn runtime(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>
         StatusCode::OK,
         &Runtime {
             status,
-            removed: config.removed_marker(agent).exists(),
+            disabled: config.disabled_marker(agent).exists(),
             harness: agent.harness.name(),
+            preset: agent.preset().is_some(),
             command: agent.command(),
             acp: config.buzz_acp.display().to_string(),
             model: agent.model.clone(),
             permission_mode: agent.permission_mode().map(str::to_string),
-            memory_max: agent.memory_max.clone(),
+            memory_max: agent
+                .memory_max
+                .clone()
+                .or(agent.preset().map(|p| p.memory_max.to_string())),
+            display_name: agent.display_name.clone(),
+            about: agent.about.clone(),
+            shared_key: config
+                .agents
+                .iter()
+                .any(|a| a.name != agent.name && a.key_name() == agent.key_name()),
             settings: settings::effective(config, agent, &saved),
-            effort_levels: reported(agent)
-                .await
-                .map(|found| found.effort_levels)
-                .unwrap_or_default(),
         },
     ))
-}
-
-/// The harness's last capabilities report in the agent's journal.
-async fn reported(agent: &Agent) -> Option<capabilities::Capabilities> {
-    let output = tokio::process::Command::new("journalctl")
-        .args([
-            "--no-pager",
-            "--quiet",
-            "--output=cat",
-            "--lines=1",
-            "--unit",
-        ])
-        .arg(units::unit_name(&agent.name))
-        .arg(format!("--grep=^{}", capabilities::PREFIX))
-        .output()
-        .await
-        .ok()?;
-    capabilities::latest(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// Keeps the owner's settings for every agent with the key, then restarts
@@ -572,10 +693,10 @@ async fn control(
     agent: &Agent,
     verb: &str,
 ) -> Result<Response<Full<Bytes>>, Refusal> {
-    if verb != "stop" && config.removed_marker(agent).exists() {
+    if verb != "stop" && config.disabled_marker(agent).exists() {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
-            "This agent was deleted in the web app; add it again first",
+            "This agent is disabled; enable it first",
         ));
     }
     match verb {
@@ -700,24 +821,6 @@ fn write_public(path: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
-}
-
-#[derive(Deserialize)]
-struct Profile {
-    name: String,
-    picture: Option<String>,
-}
-
-fn profile(agent: &Agent, body: &[u8]) -> Result<Response<Full<Bytes>>, Refusal> {
-    let profile: Profile = serde_json::from_slice(body)
-        .map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
-    if profile.name.trim() != agent.shown_name() || profile.picture.is_some_and(|p| !p.is_empty()) {
-        return Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "A server agent's name and picture are set in agents.toml on the server",
-        ));
-    }
-    Ok(done())
 }
 
 #[cfg(test)]

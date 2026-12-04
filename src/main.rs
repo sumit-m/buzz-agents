@@ -1,14 +1,18 @@
 mod api;
-mod capabilities;
+mod ask;
 mod communities;
 mod config;
 mod dashboard;
 mod env_vars;
 mod folders;
+mod hand_over;
+mod harnesses;
 mod install;
 mod profiles;
+mod restore;
 mod run;
 mod settings;
+mod task;
 mod units;
 
 use std::path::PathBuf;
@@ -80,6 +84,23 @@ enum Cmd {
         #[arg(long)]
         admin: Option<String>,
     },
+    /// Copy a harness's sign-in into the agent's home (root, what its unit
+    /// runs before each start).
+    HandOver { name: String },
+    /// Run the request the web app made (what the task unit runs, as root).
+    Task,
+    /// The agents back as a restored snapshot had them (root; restore.sh
+    /// runs it with the snapshot's restored folder).
+    RestoreAgents { restored: PathBuf },
+    /// Delete an agent as the web app does: its entry, settings and
+    /// workspace, and its user, home and key unless another agent has the
+    /// key (root; buzz-server's `community remove` runs it).
+    DeleteAgent { name: String },
+    /// The harnesses the web app offers.
+    Harness {
+        #[command(subcommand)]
+        command: HarnessCmd,
+    },
     /// Gather the owner's dashboard metrics (what its root timer runs).
     Collect,
     /// Run the download or restore the dashboard asked for (what its root
@@ -115,9 +136,17 @@ enum CommunityCmd {
     Add { relay: String },
     /// Take a community and its agents out; prints those agents' names.
     Remove { relay: String },
-    /// Copy agents (by name or shown name) into a community: same key and
-    /// shown name, a name of their own. Prints the new names.
-    Copy { relay: String, names: Vec<String> },
+}
+
+#[derive(Subcommand)]
+enum HarnessCmd {
+    /// Each harness, its state and its agents (`id<TAB>state<TAB>agents`).
+    List,
+    /// Its sign-in store's folder and login files, one path per line (what
+    /// backups keep).
+    Logins { id: String },
+    /// Make its sign-in store's user and folder (buzz-harness does, as root).
+    Store { id: String },
 }
 
 #[derive(Subcommand)]
@@ -156,6 +185,58 @@ async fn main() -> Result<()> {
         }
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
+        Cmd::HandOver { name } => hand_over::hand_over(&config, &name),
+        Cmd::Task => task::run(&path).await,
+        Cmd::RestoreAgents { restored } => restore::restore_agents(&restored).await,
+        Cmd::DeleteAgent { name } => {
+            task::delete(&path, &config, &name).await?;
+            Ok(())
+        }
+        Cmd::Harness { command } => {
+            match command {
+                HarnessCmd::List => {
+                    for preset in harnesses::PRESETS {
+                        let agents: Vec<&str> = config
+                            .agents
+                            .iter()
+                            .filter(|a| a.harness == preset.harness)
+                            .map(|a| a.name.as_str())
+                            .collect();
+                        let state = serde_json::to_value(preset.state(&config.homes))?;
+                        println!(
+                            "{}\t{}\t{}",
+                            preset.id,
+                            state.as_str().unwrap_or_default(),
+                            agents.join(" ")
+                        );
+                    }
+                }
+                HarnessCmd::Logins { id } => {
+                    let preset = harnesses::find(&id)
+                        .with_context(|| format!("no harness `{id}`"))?;
+                    let store = preset.store(&config.homes);
+                    for file in preset.logins() {
+                        println!("{}", store.join(file).display());
+                    }
+                }
+                HarnessCmd::Store { id } => {
+                    let preset = harnesses::find(&id)
+                        .with_context(|| format!("no harness `{id}`"))?;
+                    install::store(&config, preset)?;
+                    let store = preset.store(&config.homes);
+                    let group = nix::unistd::User::from_name(&harnesses::store_user(preset))?
+                        .context("the store's user")?
+                        .gid;
+                    for dir in preset.shared {
+                        if store.join(dir).exists() {
+                            hand_over::group_writable(&store.join(dir), group)?;
+                        }
+                    }
+                    println!("{}", store.display());
+                }
+            }
+            Ok(())
+        }
         Cmd::Collect => dashboard::collect::collect(&config).await,
         Cmd::AdminJob => dashboard::jobs::run().await,
         Cmd::Keygen { name } => keygen(&config, &name),
@@ -169,11 +250,6 @@ async fn main() -> Result<()> {
                 }
                 CommunityCmd::Remove { relay } => {
                     for name in communities::remove(&path, &relay)? {
-                        println!("{name}");
-                    }
-                }
-                CommunityCmd::Copy { relay, names } => {
-                    for name in communities::copy(&path, &relay, &names)? {
                         println!("{name}");
                     }
                 }

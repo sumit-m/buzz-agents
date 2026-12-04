@@ -78,7 +78,7 @@ pub fn proc_stat(text: &str) -> (u64, u64) {
 pub const BUZZ_CGROUPS: &[&str] = &[
     "/sys/fs/cgroup/system.slice/system-buzz\\x2dagent.slice",
     "/sys/fs/cgroup/system.slice/buzz-agents-api.service",
-    "/sys/fs/cgroup/system.slice/buzz-repo-files.service",
+    "/sys/fs/cgroup/system.slice/buzz-files.service",
     "/sys/fs/cgroup/system.slice/buzz-backup.service",
 ];
 

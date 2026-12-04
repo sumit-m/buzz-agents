@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# The harnesses agents run on, each signed in once as its own keyless user
+# (buzz-signin-<harness>, the sign-in store); every agent of a harness gets
+# that login (buzz-agents hand-over). Run as root; buzz-server calls it.
+#
+#   buzz-harness list               each harness, its state and its agents
+#   buzz-harness install <harness>  installs it (it then needs a sign-in)
+#   buzz-harness sign-in <harness>  installs it if missing, signs it in and
+#                                   restarts its agents; again to replace a
+#                                   login that expired
+#   buzz-harness update [<harness>] the installed ones (or one) to their
+#                                   latest version, restarting what changed
+#   buzz-harness uninstall <harness>  refused while an agent uses it; else
+#                                   removes it, its sign-in user and login
+#   buzz-harness node               Node (the Claude adapter, Playwright and
+#                                   the web app's file server use it)
+#
+# Harnesses: claude, grok, opencode, mage, imagine. mage and imagine come
+# from a release or checkout of mage-agent / grok-imagine-agent:
+#   MAGE_AGENT_SRC, MAGE_CLI_SRC, IMAGINE_AGENT_SRC, IMAGINE_CLI_SRC
+#   (default: ~/src of the user running sudo, as scripts/install.sh).
+set -euo pipefail
+
+opt=/opt/buzz-agents
+agents="$opt/bin/buzz-agents"
+NODE_VERSION="${NODE_VERSION:-24.18.0}"
+CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.63.0}"
+# The adapter's SDK pins an older Claude Code (0.3.220 = Claude Code 2.1.220),
+# whose auto mode fails on Sonnet; npm overrides raise it.
+CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.332}"
+harnesses=(claude grok opencode mage imagine)
+
+src="${SRC:-$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/src}"
+MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
+MAGE_CLI_SRC="${MAGE_CLI_SRC:-$([[ -d "$MAGE_AGENT_SRC/mage-cli" ]] && echo "$MAGE_AGENT_SRC/mage-cli" || echo "$src/mage-cli")}"
+IMAGINE_AGENT_SRC="${IMAGINE_AGENT_SRC:-$src/grok-imagine-agent}"
+IMAGINE_CLI_SRC="${IMAGINE_CLI_SRC:-$([[ -d "$IMAGINE_AGENT_SRC/grok-imagine-cli" ]] && echo "$IMAGINE_AGENT_SRC/grok-imagine-cli" || echo "$src/grok-imagine-cli")}"
+
+log() { echo "buzz-harness: $*"; }
+die() { echo "buzz-harness: $*" >&2; exit 1; }
+
+[[ $EUID == 0 ]] || die "run it as root (sudo)"
+
+known() { [[ " ${harnesses[*]} " == *" $1 "* ]] || die "no harness '$1' (${harnesses[*]})"; }
+# `buzz-agents harness list`: id<TAB>state<TAB>agents.
+row() { "$agents" harness list | awk -F'\t' -v id="$1" '$1 == id'; }
+state() { row "$1" | cut -f2; }
+agents_of() { row "$1" | cut -f3; }
+store() { "$agents" harness store "$1"; }
+# as_store <harness> <command>: a shell as its sign-in user, at home.
+as_store() {
+  local home
+  home="$(store "$1")"
+  runuser -u "buzz-signin-$1" -- env -i HOME="$home" USER="buzz-signin-$1" PATH=/usr/local/bin:/usr/bin:/bin \
+    LANG=C.UTF-8 TERM="${TERM:-dumb}" bash -c "umask 007; cd ~ && $2"
+}
+
+changed() {
+  "$agents" mark-updated --harness "$1" >/dev/null
+  local names
+  names="$(agents_of "$1")"
+  [[ -z "$names" ]] || "$agents" restart $names >/dev/null || true
+}
+
+# put <source> <dest> <owner>: installed when the contents differ, by rename.
+put() {
+  [[ -f "$1" ]] || die "missing $1"
+  if [[ -f "$2" ]] && cmp -s "$1" "$2"; then return 1; fi
+  install -m 755 -o "$3" -g "$3" "$1" "$2.new"
+  mv -f "$2.new" "$2"
+  log "updated $2"
+}
+
+ensure_node() {
+  local node="$opt/node/bin/node" arch name tmp
+  [[ "$("$node" --version 2>/dev/null)" == "v$NODE_VERSION" ]] && return 1
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64) arch=arm64 ;;
+    *) die "no Node build for $(uname -m)" ;;
+  esac
+  name="node-v$NODE_VERSION-linux-$arch.tar.xz"
+  tmp="$(mktemp -d)"
+  log "installing Node $NODE_VERSION"
+  curl -fsSL -o "$tmp/$name" "https://nodejs.org/dist/v$NODE_VERSION/$name"
+  curl -fsSL -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+  (cd "$tmp" && grep " $name\$" SHASUMS256.txt | sha256sum -c --quiet)
+  mkdir -p "$tmp/node"
+  tar -xJf "$tmp/$name" -C "$tmp/node" --strip-components=1
+  rm -rf "$opt/node.old"
+  [[ -d "$opt/node" ]] && mv "$opt/node" "$opt/node.old"
+  mv "$tmp/node" "$opt/node"
+  rm -rf "$opt/node.old" "${tmp:?}"
+}
+
+install_claude() {
+  local fresh=1 modules="$opt/claude/node_modules" have_acp have_cli overrides platform
+  ensure_node || fresh=0
+  version_of() { grep -oP '"version":\s*"\K[^"]+' "$1/package.json" 2>/dev/null || true; }
+  have_acp="$(version_of "$modules/@agentclientprotocol/claude-agent-acp")"
+  have_cli="$(version_of "$(ls -d "$modules"/@anthropic-ai/claude-agent-sdk-*-* 2>/dev/null | head -1)")"
+  if [[ "$have_acp" != "$CLAUDE_ACP_VERSION" || "$have_cli" != "$CLAUDE_CODE_SDK_VERSION" ]]; then
+    log "installing claude-agent-acp $CLAUDE_ACP_VERSION, Claude Code SDK $CLAUDE_CODE_SDK_VERSION"
+    mkdir -p "$opt/claude"
+    overrides=""
+    for platform in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+      overrides+="${overrides:+,}\"@anthropic-ai/claude-agent-sdk-$platform\":\"$CLAUDE_CODE_SDK_VERSION\""
+    done
+    printf '{"name":"buzz-agents-claude","private":true,"dependencies":{"@agentclientprotocol/claude-agent-acp":"%s"},"overrides":{%s}}\n' \
+      "$CLAUDE_ACP_VERSION" "$overrides" >"$opt/claude/package.json"
+    # Node gives each address 250 ms by default, too little on a slow link.
+    (cd "$opt/claude" && umask 022 &&
+      PATH="$opt/node/bin:$PATH" \
+      NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
+        npm install --no-fund --no-audit --loglevel=error --cache "$opt/claude/.npm-cache" >/dev/null)
+    fresh=1
+  fi
+  ((fresh)) && changed claude
+  return 0
+}
+
+install_grok() {
+  local home
+  home="$(store grok)"
+  [[ -x "$home/.grok/bin/grok" ]] && return 0
+  log "installing the Grok CLI"
+  as_store grok 'curl -fsSL https://x.ai/cli/install.sh | bash' </dev/null >/dev/null
+  [[ -x "$home/.grok/bin/grok" ]] || die "the Grok CLI didn't install"
+}
+
+install_opencode() {
+  local home
+  home="$(store opencode)"
+  [[ -x "$home/.opencode/bin/opencode" ]] && return 0
+  log "installing OpenCode"
+  as_store opencode 'curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path' </dev/null >/dev/null
+  [[ -x "$home/.opencode/bin/opencode" ]] || die "OpenCode didn't install"
+}
+
+# install_media <harness> <agent binary> <agent src> <cli src> <cli name>:
+# mage and imagine, from a release or checkout: the agent binary in
+# /opt/buzz-agents/bin, its CLI in the store beside the files it rewrites.
+install_media() {
+  local id="$1" bin="$2" from="$3" cli="$4" name="$5" home fresh=0
+  home="$(store "$id")"
+  put "$from/target/release/$bin" "$opt/bin/$bin" root && fresh=1
+  [[ -d "$cli" ]] || die "no $cli: the $id CLI comes with its agent's release"
+  install -d -o "buzz-signin-$id" -g "buzz-signin-$id" -m 2770 "$home/$id"
+  put "$cli/target/release/$name" "$home/$id/$name" "buzz-signin-$id" && fresh=1
+  local ini
+  for ini in models.ini presets.ini; do
+    [[ -f "$home/$id/$ini" || ! -f "$cli/$ini" ]] ||
+      install -m 660 -o "buzz-signin-$id" -g "buzz-signin-$id" "$cli/$ini" "$home/$id/$ini"
+  done
+  ((fresh)) && changed "$id"
+  return 0
+}
+install_mage() { install_media mage mage-agent "$MAGE_AGENT_SRC" "$MAGE_CLI_SRC" mage; }
+install_imagine() { install_media imagine imagine-agent "$IMAGINE_AGENT_SRC" "$IMAGINE_CLI_SRC" imagine; }
+
+install() {
+  known "$1"
+  store "$1" >/dev/null
+  "install_$1"
+  log "$1 installed ($(state "$1"))"
+}
+
+update() {
+  local id ids=("$@")
+  ((${#ids[@]})) || ids=("${harnesses[@]}")
+  for id in "${ids[@]}"; do
+    known "$id"
+    [[ "$(state "$id")" == not-installed ]] && continue
+    case "$id" in
+      grok) as_store grok '~/.grok/bin/grok update' </dev/null >/dev/null 2>&1 || true ;;
+      opencode) as_store opencode '~/.opencode/bin/opencode upgrade' </dev/null >/dev/null 2>&1 || true ;;
+      *) "install_$id" ;;
+    esac
+  done
+}
+
+sign_in() {
+  local id="$1" home token
+  known "$id"
+  [[ "$(state "$id")" == not-installed ]] && install "$id"
+  home="$(store "$id")"
+  case "$id" in
+    claude)
+      echo "A Claude token: on any machine with Claude Code, run \`claude setup-token\` (here:"
+      echo "  $opt/claude/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude setup-token)"
+      read -rsp "Claude token (Enter skips): " token
+      echo
+      [[ -n "$token" ]] || { log "skipped"; return; }
+      [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
+      (umask 077 && printf '%s\n' "$token" >"$home/claude-token.new")
+      chown buzz-signin-claude:buzz-signin-claude "$home/claude-token.new"
+      chmod 640 "$home/claude-token.new"
+      mv -f "$home/claude-token.new" "$home/claude-token"
+      ;;
+    grok) as_store grok '~/.grok/bin/grok login --device-auth' ;;
+    opencode) as_store opencode '~/.opencode/bin/opencode auth login' ;;
+    mage)
+      read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
+      echo
+      [[ -n "$token" ]] || { log "skipped"; return; }
+      # shellcheck disable=SC2016 # expanded by the inner shell
+      printf '%s' "$token" | as_store mage 'cd mage && ./mage login --refresh-token "$(cat)"'
+      ;;
+    imagine) as_store imagine 'cd imagine && ./imagine login --no-browser --manual-paste' ;;
+  esac
+  [[ "$(state "$id")" == ready ]] || die "$id: the sign-in didn't finish"
+  store "$id" >/dev/null
+  local names
+  names="$(agents_of "$id")"
+  [[ -z "$names" ]] || "$agents" restart $names
+  log "$id signed in${names:+; restarted: $names}"
+}
+
+uninstall() {
+  local id="$1" names
+  known "$id"
+  names="$(agents_of "$id")"
+  [[ -z "$names" ]] || die "agents use $id: $names; delete them in the web app first"
+  case "$id" in
+    # Node stays: the web app's file server runs on it.
+    claude) rm -rf "${opt:?}/claude" ;;
+    mage) rm -f "$opt/bin/mage-agent" ;;
+    imagine) rm -f "$opt/bin/imagine-agent" ;;
+  esac
+  if id "buzz-signin-$id" >/dev/null 2>&1; then
+    local home
+    home="$(getent passwd "buzz-signin-$id" | cut -d: -f6)"
+    pkill -u "buzz-signin-$id" 2>/dev/null || true
+    userdel "buzz-signin-$id"
+    getent group "buzz-signin-$id" >/dev/null && groupdel "buzz-signin-$id"
+    [[ "$home" == /var/lib/buzz-agents/buzz-signin-* ]] && rm -rf "${home:?}"
+  fi
+  log "$id uninstalled"
+}
+
+list() {
+  local id state names
+  while IFS=$'\t' read -r id state names; do
+    printf '%-9s %-14s %s\n' "$id" "${state//-/ }" "${names:+agents: $names}"
+  done < <("$agents" harness list)
+}
+
+case "${1:-}" in
+  list) list ;;
+  install) install "${2:?usage: buzz-harness install <harness>}" ;;
+  sign-in) sign_in "${2:?usage: buzz-harness sign-in <harness>}" ;;
+  update) shift; update "$@" ;;
+  uninstall) uninstall "${2:?usage: buzz-harness uninstall <harness>}" ;;
+  node) ensure_node || true ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 1 ;;
+esac

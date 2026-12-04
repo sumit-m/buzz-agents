@@ -1,11 +1,13 @@
 # buzz-agents config: /etc/buzz-agents/agents.toml
-# Keys and tokens never go here. Nostr keys are files in /etc/buzz-agents/secrets
-# (each names its agent's Unix user: opus.key → buzz-opus); harness sign-ins are
-# files in the agent's home. A leading ~/ in `command` or `env` values is the
-# agent's home.
+# The web app writes the [[agent]] entries (Agents > New agent > Server agent;
+# the Runtime tab edits them), in place, keeping comments. Keys and tokens
+# never go here: Nostr keys are files in /etc/buzz-agents/secrets (each names
+# its agent's Unix user: opus.key → buzz-opus); a harness's login is its
+# sign-in store's (`buzz-harness sign-in <harness>`). A leading ~/ in
+# `command` or `env` values is the agent's home.
 
 # Every community this server serves, as its relay's URL. None is a default:
-# each agent names its own (`buzz-agents community` adds, copies and removes).
+# each agent names its own (`buzz-agents community` adds and removes).
 communities = ["wss://buzz.example.org"]
 # The person the agents work for: only their mentions start turns.
 owner = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -13,7 +15,7 @@ owner = "0000000000000000000000000000000000000000000000000000000000000000"
 # buzz_acp = "/opt/buzz-agents/bin/buzz-acp"
 # secrets = "/etc/buzz-agents/secrets"
 # homes = "/var/lib/buzz-agents"
-# auth = "/etc/buzz-agents/auth"   # public keys and the owner's attestations
+# auth = "/etc/buzz-agents/auth"   # public keys, attestations, disabled marks
 
 # Passed to every agent, on top of HOME, USER, LANG and TZ from its unit.
 [env]
@@ -23,57 +25,26 @@ PATH = "/opt/buzz-agents/bin:/opt/buzz-agents/claude/node_modules/.bin:/opt/buzz
 # NODE_EXTRA_CA_CERTS = "/etc/buzz-agents/private-root.crt"
 # GIT_SSL_CAINFO = "/etc/buzz-agents/ca-bundle.pem"
 
+# As Create writes one. A preset harness (claude, grok, opencode, mage,
+# imagine) brings its command, arguments, sign-in and default memory.
 [[agent]]
 name = "opus"                       # key: opus.key unless `key` is set
 relay = "wss://buzz.example.org"    # one of `communities`
-harness = "claude"                  # claude | codex | mage | imagine | custom
-model = "opus"                      # or sonnet, fable
-effort = "high"                     # low | medium | high | max
+harness = "claude"                  # claude | grok | opencode | mage | imagine | codex | custom
+model = "opus"                      # what the harness offers (the web app asks it)
+effort = "high"                     # a level the model offers
 # auto | bypassPermissions; any mode that still asks leaves the agent silent.
 permission_mode = "auto"
-memory_max = "4G"                   # the agent and everything it runs
-secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }   # ~/claude-token, from `claude setup-token`
-# Files a harness's own sign-in leaves in the agent's home. Without one (or a
-# `secrets` file) the agent isn't signed in: it exits cleanly and stays down.
-# requires = ["~/.grok/auth.json"]
+# memory_max = "4G"                 # the agent and everything it runs
 
+# By hand: any ACP command, signed in in the agent's own home.
 # [[agent]]
-# name = "codex"
+# name = "helper"
 # relay = "wss://buzz.example.org"
-# harness = "codex"                 # command defaults to codex-acp on PATH
-# memory_max = "4G"
-
-# [[agent]]
-# name = "grok"
-# relay = "wss://buzz.example.org"
-# harness = "custom"                # Grok Build CLI, spoken to over ACP
-# command = "~/.grok/bin/grok"      # in the grok user's home (README: Grok)
-# model = "grok-4.7"
-# memory_max = "4G"
-# env = { BUZZ_ACP_AGENT_ARGS = "agent,--always-approve,stdio" }   # never asks
-
-# The same identity in another community (also listed in `communities`): its
-# own unit on that relay, the same user and key. `buzz-agents community copy
-# wss://other.example.org opus` writes this.
-# [[agent]]
-# name = "opus-other"               # unique in this file
-# display_name = "opus"             # the name people see there
-# key = "opus.key"                  # same identity
-# relay = "wss://other.example.org"
-# harness = "claude"
-# secrets = { CLAUDE_CODE_OAUTH_TOKEN = "claude-token" }
-
-[[agent]]
-name = "mage"
-relay = "wss://buzz.example.org"
-harness = "mage"
-memory_max = "512M"
-# mage keeps config.ini, its ini files and queue beside its binary.
-env = { MAGE_CLI = "~/mage/mage", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
-
-[[agent]]
-name = "imagine"
-relay = "wss://buzz.example.org"
-harness = "imagine"
-memory_max = "512M"
-env = { IMAGINE_CLI = "~/imagine/imagine", BUZZ_CLI = "/opt/buzz-agents/bin/buzz" }
+# harness = "custom"
+# command = "~/bin/my-acp-agent"
+# env = { BUZZ_ACP_AGENT_ARGS = "acp" }
+# # Files its sign-in leaves in the agent's home. Without one (or a
+# # `secrets` file) it isn't signed in: it exits cleanly and stays down.
+# requires = ["~/.config/my-agent/auth.json"]
+# secrets = { MY_TOKEN = "my-token" }   # ~/my-token, as an environment variable

@@ -49,6 +49,8 @@ pub struct Config {
 pub enum Harness {
     Claude,
     Codex,
+    Grok,
+    Opencode,
     Mage,
     Imagine,
     Custom,
@@ -57,24 +59,37 @@ pub enum Harness {
 impl Harness {
     fn default_command(self) -> Option<&'static str> {
         match self {
-            Harness::Claude => Some("claude-agent-acp"),
             Harness::Codex => Some("codex-acp"),
-            Harness::Mage => Some("mage-agent"),
-            Harness::Imagine => Some("imagine-agent"),
             Harness::Custom => None,
+            preset => crate::harnesses::of(preset).map(|p| p.command),
         }
     }
 
     /// Coding harnesses ask before acting; buzz-acp has no one to ask, so any
     /// mode that still asks leaves the agent silent.
     fn takes_permission_mode(self) -> bool {
-        matches!(self, Harness::Claude | Harness::Codex)
+        matches!(
+            self,
+            Harness::Claude | Harness::Codex | Harness::Grok | Harness::Opencode
+        )
+    }
+
+    /// Modes the agent gets when none is set: buzz-acp approves nothing.
+    fn default_permission_mode(self) -> Option<&'static str> {
+        matches!(self, Harness::Claude | Harness::Codex).then_some("auto")
+    }
+
+    /// Harnesses with models, whose models may offer effort levels.
+    fn takes_effort(self) -> bool {
+        self.takes_permission_mode()
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
+            Harness::Grok => "grok",
+            Harness::Opencode => "opencode",
             Harness::Mage => "mage",
             Harness::Imagine => "imagine",
             Harness::Custom => "custom",
@@ -146,7 +161,16 @@ fn default_folders() -> PathBuf {
 }
 
 const PERMISSIVE_MODES: [&str; 2] = ["auto", "bypassPermissions"];
-const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
+
+/// A model, level or mode as harnesses name them (`xhigh`, `acceptEdits`,
+/// `opencode-go/kimi-k3`).
+pub fn is_choice(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c))
+}
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
@@ -185,6 +209,9 @@ impl Config {
                 bail!("agent `{}` is listed twice", agent.name);
             }
             user_for_key(&agent.key_name()).with_context(|| format!("agent `{}`", agent.name))?;
+            if agent.key_stem().starts_with("signin-") {
+                bail!("agent `{}`: `signin-` names the harnesses' sign-in users", agent.name);
+            }
             if !self.communities.contains(&agent.relay) {
                 bail!(
                     "agent `{}`: relay `{}` isn't one of `communities`",
@@ -195,18 +222,19 @@ impl Config {
             if agent.harness == Harness::Custom && agent.command.is_none() {
                 bail!("agent `{}`: a custom harness needs `command`", agent.name);
             }
-            if agent.permission_mode.is_some() && !agent.harness.takes_permission_mode() {
-                bail!(
-                    "agent `{}`: permission_mode applies to claude and codex only",
-                    agent.name
-                );
+            if let Some(mode) = &agent.permission_mode {
+                if !agent.harness.takes_permission_mode() || !is_choice(mode) {
+                    bail!(
+                        "agent `{}`: permission_mode is for coding harnesses (claude, codex, grok, opencode)",
+                        agent.name
+                    );
+                }
             }
             if let Some(effort) = &agent.effort {
-                if agent.harness != Harness::Claude || !EFFORTS.contains(&effort.as_str()) {
+                if !agent.harness.takes_effort() || !is_choice(effort) {
                     bail!(
-                        "agent `{}`: effort is for claude agents, one of {}",
-                        agent.name,
-                        EFFORTS.join(", ")
+                        "agent `{}`: effort is for coding harnesses, a level the model offers",
+                        agent.name
                     );
                 }
             }
@@ -218,7 +246,9 @@ impl Config {
                     bail!("agent `{}`: the key comes from `key`, not env", agent.name);
                 }
             }
-            for file in agent.secrets.values() {
+            for file in agent.secrets.values().map(String::as_str).chain(
+                agent.preset().into_iter().flat_map(|p| p.copy.iter().map(|(_, f)| *f)),
+            ) {
                 plain_file_name(file).with_context(|| format!("agent `{}`", agent.name))?;
             }
         }
@@ -271,8 +301,12 @@ impl Config {
         self.home_for(agent).join("workspaces").join(&agent.name)
     }
 
-    /// `value` with a leading `~/` made the agent's home.
+    /// `value` with a leading `~/` made the agent's home, `%store/` its
+    /// harness's sign-in store.
     pub fn expand(&self, agent: &Agent, value: &str) -> String {
+        if let Some(preset) = agent.preset().filter(|_| value.starts_with("%store/")) {
+            return preset.expand_in(value, &self.home_for(agent), &self.homes);
+        }
         match value.strip_prefix("~/") {
             Some(rest) => self
                 .home_for(agent)
@@ -326,10 +360,12 @@ impl Config {
         Ok(tag.to_string())
     }
 
-    /// Kept while the owner has removed the agent in the web app.
-    pub fn removed_marker(&self, agent: &Agent) -> PathBuf {
-        self.auth.join(format!("{}.removed", agent.name))
+    /// Kept while the owner has the agent disabled in the web app (here, so
+    /// backups keep it with the agent).
+    pub fn disabled_marker(&self, agent: &Agent) -> PathBuf {
+        self.auth.join(format!("{}.disabled", agent.name))
     }
+
 
     /// Where the agent's instructions from the web app are kept.
     pub fn instructions_of(&self, agent: &Agent) -> PathBuf {
@@ -342,18 +378,17 @@ impl Config {
             .join(format!("{}.settings.json", agent.name))
     }
 
-    /// A harness login kept in the agent's home.
     /// The first sign-in file the agent lacks (a `secrets` file or a
     /// `requires` path), if any.
     pub fn missing_sign_in(&self, agent: &Agent) -> Option<PathBuf> {
         let home = self.home_for(agent);
         agent
-            .secrets
-            .values()
+            .all_secrets()
+            .into_values()
             .map(|file| home.join(file))
             .chain(
                 agent
-                    .requires
+                    .all_requires()
                     .iter()
                     .map(|path| home.join(path.strip_prefix("~/").unwrap_or(path))),
             )
@@ -367,6 +402,41 @@ impl Config {
 }
 
 impl Agent {
+    pub fn preset(&self) -> Option<&'static crate::harnesses::Preset> {
+        crate::harnesses::of(self.harness)
+    }
+
+    /// The preset's variables under the agent's own.
+    pub fn all_env(&self) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> = self
+            .preset()
+            .into_iter()
+            .flat_map(|p| p.env.iter())
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        env.extend(self.env.clone());
+        env
+    }
+
+    pub fn all_secrets(&self) -> BTreeMap<String, String> {
+        let mut secrets: BTreeMap<String, String> = self
+            .preset()
+            .into_iter()
+            .flat_map(|p| p.copy.iter())
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        secrets.extend(self.secrets.clone());
+        secrets
+    }
+
+    pub fn all_requires(&self) -> Vec<String> {
+        self.preset()
+            .into_iter()
+            .flat_map(|p| p.requires.iter().map(|r| format!("~/{r}")))
+            .chain(self.requires.iter().cloned())
+            .collect()
+    }
+
     pub fn command(&self) -> String {
         self.command
             .clone()
@@ -394,11 +464,18 @@ impl Agent {
         if !self.harness.takes_permission_mode() {
             return None;
         }
-        Some(self.permission_mode.as_deref().unwrap_or("auto"))
+        self.permission_mode
+            .as_deref()
+            .or(self.harness.default_permission_mode())
     }
 
     /// Why this agent may go silent, if its permission mode still asks.
     pub fn permission_warning(&self) -> Option<String> {
+        // Other harnesses' modes (OpenCode's build, plan) ask over ACP,
+        // which buzz-acp approves.
+        if !matches!(self.harness, Harness::Claude | Harness::Codex) {
+            return None;
+        }
         let mode = self.permission_mode()?;
         (!PERMISSIVE_MODES.contains(&mode)).then(|| {
             format!(
@@ -597,7 +674,8 @@ pub mod tests {
             "name = \"a\"\nharness = \"mage\"\nkey = \"Opus.key\"",
             "name = \"a\"\nharness = \"mage\"\nkey = \"../x.key\"",
             "name = \"a\"\nharness = \"mage\"\neffort = \"high\"",
-            "name = \"a\"\nharness = \"claude\"\neffort = \"extreme\"",
+            "name = \"a\"\nharness = \"claude\"\neffort = \"ex treme\"",
+            "name = \"signin-claude\"\nharness = \"claude\"",
             "name = \"a\"\nharness = \"claude\"\nsecrets = { T = \"../token\" }",
         ] {
             assert!(parse(&format!("[[agent]]\n{agent}")).is_err(), "{agent}");

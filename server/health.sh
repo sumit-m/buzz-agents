@@ -2,7 +2,8 @@
 # Health check for the Buzz server, run every 15 minutes by a timer:
 #   - the relay answers NIP-11 over HTTPS (through Caddy) for every community;
 #   - every stack container is running, and healthy where it has a check;
-#   - every agent is running (`buzz-agents status`);
+#   - every agent meant to run is running (`buzz-agents status`; not one
+#     disabled, not added in the web app yet or whose harness isn't signed in);
 #   - disk use of the filesystems holding $HOME, the backups and Docker
 #     (and a server's data volume):
 #     warning at DISK_WARN % (75), alert at DISK_ALERT % (90).
@@ -107,7 +108,7 @@ if status="$("$agents_bin/buzz-agents" status --json 2>&1)"; then
   done < <(python3 -c "$(cat << 'PY'
 import json, sys
 for agent in json.load(sys.stdin):
-    if agent["state"] != "running":
+    if agent["state"] != "running" and not agent.get("waiting"):
         why = f" (last exit: {agent['last_exit']})" if agent.get("last_exit") else ""
         print(f"agent {agent['name']} is {agent['state']}{why}")
 PY

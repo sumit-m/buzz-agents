@@ -8,14 +8,16 @@
 #   /volumes/git             relay git data
 #   /volumes/caddy           Caddy's certificates and its local authority
 #   ~/.config/buzz-server    the relay .env (and the restic password)
-#   /etc/buzz-agents         the agents' config and Nostr keys (harness
-#                            sign-ins in their homes are redone)
+#   /etc/buzz-agents         the agents: config, Nostr keys, attestations,
+#                            markers, settings and instructions
+#   each harness's login     its sign-in store's login files (buzz-agents
+#                            harness logins); not the harness itself
 #   /srv/buzz-folders        Folders; each *.db, *.sqlite, *.sqlite3 in them
 #                            as /staging/sqlite/srv/buzz-folders/<path>,
 #                            copied with sqlite3 .backup, the live file left out
 #   /var/lib/buzz-folders    the Folders list
 # Redis is left out: it holds only presence, rate limits and caches.
-# Agent homes are left out: their workspaces are clones that can be made again.
+# Agent homes are left out: temporary data (workspaces are clones).
 #
 # Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; frees the space
 # of dropped ones on Sundays and checks the repository on the 1st.
@@ -119,6 +121,13 @@ for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list"; do
   [[ -d "$dir" ]] || continue
   mounts+=(-v "$dir:$dir:ro")
   paths+=("$dir")
+done
+for id in claude grok opencode mage imagine; do
+  while IFS= read -r login; do
+    [[ -e "$login" ]] || continue
+    mounts+=(-v "$login:$login:ro")
+    paths+=("$login")
+  done < <("${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}" harness logins "$id" 2>/dev/null || true)
 done
 
 if [[ -d "$folders" ]]; then

@@ -101,6 +101,9 @@ fn setup() -> Result<Setup> {
 }
 
 pub async fn collect(config: &Config) -> Result<()> {
+    if let Err(e) = crate::folders::normalize() {
+        tracing::warn!("folders: {e:#}");
+    }
     let setup = setup()?;
     let at = now();
     let mut cache: Cache = read_json(&super::path(CACHE)).unwrap_or_default();
@@ -266,7 +269,7 @@ fn agent_rows(
         .agents
         .iter()
         .filter(|a| folders::community_of(config.relay_for(a)).ok().as_deref() == Some(host))
-        .filter(|a| !config.removed_marker(a).exists())
+        .filter(|a| config.attestation_of(a).is_some())
         .map(|agent| {
             let pubkey = config.pubkey_of(agent);
             let unit = status.iter().find(|s| s.name == agent.name);

@@ -1,23 +1,40 @@
 # buzz-agents
 
 Runs Buzz agents on a Linux server: one `buzz-acp` per configured agent
-(Claude Code, Codex, mage-agent, imagine-agent, or any ACP command), each its
-own systemd unit, `buzz-agent@<name>`.
+(Claude Code, Grok, OpenCode, mage-agent, imagine-agent, Codex or any ACP
+command), each its own systemd unit, `buzz-agent@<name>`. The owner creates,
+edits, disables and deletes them in the web app; harnesses are installed and
+signed in once each from the shell (`buzz-harness`).
 
 Agents work only inside Buzz: the relay and what it stores (messages, facts,
 canvas, memory, workflows, repos), plus the internet. Nothing else on the
 host. An agent that should reach more runs outside Buzz.
 
 - **One Unix user per key**, `buzz-<key>` (`opus.key` → `buzz-opus`), with its
-  home in `/var/lib/buzz-agents/buzz-<key>`. The same identity in two
-  communities is one user: the key already reaches both on the relay.
+  home in `/var/lib/buzz-agents/buzz-<key>`. An agent the web app creates has
+  a key of its own, named after it. The same identity in two communities is
+  one user: the key already reaches both on the relay.
 - **Sandboxed units:** the host is read-only, `/home` and WSL's Windows drives
   are hidden, `/tmp` and other processes are private, no privilege gain, no
   cloud metadata address. Only the agent's own home is writable.
 - **Keys** live in `/etc/buzz-agents/secrets`, which agents can't read; each
-  unit gets only its own as a systemd credential. **Harness sign-ins** (the
-  Claude token, grok's `auth.json`, mage's and imagine's `config.ini`) live
-  in the agent's home, since the programs rewrite theirs.
+  unit gets only its own as a systemd credential.
+- **Harnesses** (presets, `src/harnesses.rs`): claude, grok, opencode, mage,
+  imagine. Each is signed in once, as a keyless user of its own,
+  `buzz-signin-<harness>` (its sign-in store), and every agent of it gets
+  that login: before each start, `buzz-agents hand-over` (root) copies a
+  fixed token (Claude's) into the agent's home; a login the harness
+  refreshes (Grok's, OpenCode's) only when the store's is newer, after a new
+  sign-in, so each agent otherwise keeps its own refreshed copy. Grok and
+  OpenCode run from the store's CLI with their state in the agent's own
+  home (they keep it private per Unix user). mage's and imagine's folders,
+  CLI included, are bound into the home from the store (`BindPaths`),
+  shared through the store's group. `buzz-harness install|sign-in|update|uninstall
+  <harness>` (root) manages them; uninstall is refused while an agent uses
+  one.
+- **An agent runs only when meant to:** `run` exits cleanly until the owner
+  added it in the web app (`<key>.tag`), while it's disabled
+  (`<agent>.disabled`) and while its harness isn't signed in.
 - **Restarts** are systemd's (`Restart=on-failure`, backing off to 5 min);
   **memory** ceilings are `MemoryMax=` from `memory_max`; **logs** are each
   unit's journal: `journalctl -u buzz-agent@opus -f`.
@@ -26,18 +43,18 @@ host. An agent that should reach more runs outside Buzz.
 - **Status** from the shell (`buzz-agents status`), or per agent in the web
   app's Runtime tab (Stop/Start, Restart, its harness log, and the
   settings the owner changes there).
-- **Effort levels:** each start, `run` asks the harness which effort levels
-  its model offers (`buzz-acp models --json --model`, once per model and
-  buzz-acp build, cached in the workspace) and prints them to the journal
-  (`buzz-agents capabilities {json}`), where the API reads them for the web
-  app's Effort picker.
+- **Live asks:** what a harness offers (models, modes, a model's effort
+  levels) is asked when the web app needs it, never kept: the root task unit
+  runs `buzz-acp models --json [--model]` as the harness's sign-in user.
 - **The web app** (buzz-web's Server agents plugin) lists the agents in
   Agents as their owner's, through `buzz-agents api`: a unit as its own
   user, `buzz-agents-api`, with no key. It answers only requests the owner
   signed (NIP-98), keeps the owner's attestation of each key (NIP-OA),
   restarts agents through polkit and reads their journals (group
   `systemd-journal`) for the agent's Runtime tab. An attested agent carries
-  it as `BUZZ_AUTH_TAG` and in its profile.
+  it as `BUZZ_AUTH_TAG` and in its profile, which also makes it a member of
+  its community. What needs root (asks, create, edit, delete) the API hands
+  to `buzz-agents-task.service`, a oneshot, one request at a time.
 - **The owner's Dashboard** (buzz-web's dashboard plugin): a root timer,
   `buzz-admin-collect.timer`, runs `buzz-agents collect` every minute into
   `/run/buzz-admin/stats.json` (the machine, the relay database through a
@@ -58,26 +75,27 @@ host. An agent that should reach more runs outside Buzz.
 
 | Path | Owner, mode | Holds |
 |---|---|---|
-| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `git-credential-nostr`, `mage-agent`, `imagine-agent` |
-| `/opt/buzz-agents/node`, `/opt/buzz-agents/claude` | admins | Node, and one copy of the Claude adapter with Claude Code |
+| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `git-credential-nostr`, `buzz-harness`; `mage-agent`, `imagine-agent` once installed |
+| `/opt/buzz-agents/node`, `/opt/buzz-agents/claude` | root | Node, and one copy of the Claude adapter with Claude Code (`buzz-harness install claude`) |
 | `/etc/buzz-agents/agents.toml` | root:admins `664` | the config (no secrets) |
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
 | `/etc/buzz-agents/updated` | admins | when `install.sh` last replaced what each agent runs |
-| `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.removed` for an agent deleted in the web app |
+| `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.disabled` for an agent disabled in the web app |
 | `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env`. Also its settings from the web app (`<agent>.settings.json`): who can send instructions, conversation context, parallel turns and effort, which `run` passes over `env` and `effort` |
 | `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`, `/server-admin/*`) |
 | `/run/buzz-admin/` | root:buzz-agents-api `0750` | the dashboard's metrics (`stats.json`), a job's progress (`job-status.json`) and a download's pipe |
-| `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`) and the job the API asked for (`job.json`) |
+| `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`), the job the API asked for (`job.json`), and the task's request and answer (`task.json`, `task-result.json`) |
 | `/var/cache/buzz-admin/` | root `0700` | the collector's own state (CPU samples, slower figures) |
-| `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state, skills and sign-ins; mage's and imagine's binary with their files in `mage/`, `imagine/`; grok in `.grok/` |
+| `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state and skills; temporary, never backed up |
+| `/var/lib/buzz-agents/buzz-signin-<harness>/` | its sign-in user and group `2771` | a harness's login and its CLI (`.grok/`, `.opencode/`, `mage/`, `imagine/`); backups keep only the login files (`buzz-agents harness logins <harness>`) |
 
 Agents' files are group-readable and writable (`UMask=0007`), so admins can
 look at and clean up what agents leave; other agents can't.
 
 ## Install
 
-1. Build and set up the system side, as root, once (again after adding an
-   agent with a new key, or when the unit layout changes):
+1. Build and set up the system side, as root, once (again when the unit
+   layout changes):
 
    ```sh
    cargo build --release
@@ -85,46 +103,49 @@ look at and clean up what agents leave; other agents can't.
    ```
 
    It creates the admin group (and adds you, from `SUDO_USER`), one user per
-   key with its home, `/opt/buzz-agents`, `/etc/buzz-agents` (copying
-   `agents.toml` there the first time), the unit template
-   `buzz-agent@.service` with a drop-in per agent (user, home, key,
-   `MemoryMax`), `buzz-agents.target`, the API's units, and a polkit rule
-   letting admins and the API start, stop and restart these units. Log in again so the group applies.
+   key with its home, each harness's sign-in user for agents that use it,
+   `/opt/buzz-agents`, `/etc/buzz-agents` (copying `agents.toml` there the
+   first time), the unit template `buzz-agent@.service` with a drop-in per
+   agent (user, home, key, `MemoryMax`, its harness's sign-in), the API's
+   units, the task unit, and a polkit rule letting admins and the API start,
+   stop and restart these units. Owners in `/etc/buzz-agents` are set by
+   name, so a re-run repairs them after a restore. Log in again so the group
+   applies.
 2. Install the binaries, as an admin, no sudo; run it again to update:
 
    ```sh
    scripts/install.sh
    ```
 
-   It builds from the sibling checkouts in `~/src` (see the script's header):
-   the `buzz-*` crates from the sumit-m/buzz checkout, mage and imagine and
-   their agents; downloads Node from nodejs.org (checked against its
-   checksums); and installs `@agentclientprotocol/claude-agent-acp` 0.63.0
-   (0.112 fails ACP `initialize` with the current buzz-acp) with its Claude
-   Code raised by npm `overrides` to 2.1.332: the 2.1.220 it bundles breaks
-   auto mode on Sonnet. A binary is replaced only when it differs; the
-   agents it affects are recorded and restarted (`restart --changed`).
-3. Put the keys and sign-ins in place (below), then
-   `systemctl start buzz-agents.target`.
+   It builds buzz-agents and the `buzz-*` crates from the sumit-m/buzz
+   checkout in `~/src` and installs them with `buzz-harness`. A binary is
+   replaced only when it differs; agents are restarted (`restart --changed`).
+3. Install and sign in the harnesses wanted, as root:
+
+   ```sh
+   sudo buzz-harness sign-in claude    # or grok, opencode, mage, imagine
+   ```
+
+   claude downloads Node from nodejs.org (checked against its checksums) and
+   `@agentclientprotocol/claude-agent-acp` 0.63.0 with its Claude Code raised
+   to 2.1.332 by npm `overrides` (2.1.220 breaks auto mode on Sonnet), then
+   asks for a token from `claude setup-token`. grok and OpenCode run their
+   own installers as the sign-in user, then their login. mage and imagine
+   come from a mage-agent / grok-imagine-agent release or checkout
+   (`MAGE_AGENT_SRC`, … in the script's header). Signing in again replaces
+   the login for every agent of the harness.
+4. Create agents in the web app: Agents → New agent → Server agent.
 
 ## Configure
 
-Start from [agents.example.toml](agents.example.toml), installed as
-`/etc/buzz-agents/agents.toml`. For each agent:
-
-1. Make its key: `buzz-agents keygen opus.key` prints the public key. The key
-   names the Unix user, so keep it a short lowercase name.
-2. Add that key to the relay (`buzz-admin add-member --pubkey <hex>`) and to
-   the channels it serves.
-3. Sign its harness in, once, as the agent's user where it needs one:
-   - Claude Code: `claude setup-token`, saved as `claude-token` (`640`) in
-     the home of each agent that uses it.
-   - Codex: `sudo -u buzz-codex -H codex login`.
-   - mage: its `config.ini` in `~buzz-mage/mage/`.
-   - imagine: `sudo -u buzz-imagine -H ~buzz-imagine/imagine/imagine login --no-browser --manual-paste`.
-   - Grok: see below.
-4. `buzz-agents check` reads every key and sign-in and finds every command
-   without starting anything.
+The web app writes `/etc/buzz-agents/agents.toml` (in place, keeping
+comments): Create appends an `[[agent]]` with its `harness`, `model`,
+`permission_mode` and `effort`; the Runtime tab edits them, `display_name`,
+`about` and `memory_max`. A preset harness brings its command, arguments,
+sign-in files and default memory; an entry may still set `command`, `env`,
+`secrets` and `requires` by hand, or use `harness = "custom"`. See
+[agents.example.toml](agents.example.toml). `buzz-agents check` reads every
+key and sign-in and finds every command without starting anything.
 
 Each time an agent's unit starts it publishes the agent's profile (kind 0)
 on its relay: `name` and `display_name` (the agent's `display_name`, else its
@@ -142,30 +163,22 @@ agent's `effort` becomes Claude Code's `effortLevel` in its workspace.
 `communities` lists every community the server serves, as relay URLs, and
 each agent names its own with `relay` (one of them); no community is a
 default, so any can be removed. One identity can serve several communities as
-separate entries with the same `key`, each its own unit with its own sessions,
-parallelism and workspace, under the same user; `display_name` keeps the name
-people see the same (`name` must be unique in the config). Add the key as a
-member of each community and of its channels. `buzz-agents community add
-<relay>`, `community copy <relay> <agent...>` (same key and shown name, named
-`<agent>-<first label of the host>`) and `community remove <relay>` (the
-community and its agents) edit the config in place, keeping its comments.
+separate entries with the same `key`, each its own unit, under the same user.
+`buzz-agents community add <relay>` and `community remove <relay>` (the
+community and its agents) edit the config in place.
 
-Each unit reads the config when it starts: after editing it, restart the
-agents it touches. A new agent or key also needs `sudo buzz-agents install`.
+Each unit reads the config when it starts: after editing it by hand,
+restart the agents it touches; a new agent or key also needs `sudo
+buzz-agents install`.
 
-### Grok
+### Grok and OpenCode
 
-The Grok Build CLI installs itself into the grok user's home and updates
-itself (on a VPS, `buzz-server setup` installs it); sign it in there once:
-
-```sh
-sudo -u buzz-grok -H bash -c 'curl -fsSL https://x.ai/cli/install.sh | bash'
-sudo -u buzz-grok -H /var/lib/buzz-agents/buzz-grok/.grok/bin/grok login --device-auth
-```
-
-It renews itself with a refresh token; xAI's 7-day limit likely applies only
-when it goes unused. Use its own sign-in, not a copy of yours: two copies of
-a refreshing sign-in can invalidate each other.
+Their CLIs install into their sign-in user's home and update themselves
+(`buzz-harness update`); every agent runs that copy. Their state is per Unix
+user (a 0600 login, a 0700 background-service folder), so each agent keeps
+its own `~/.grok` or OpenCode data, and gets the store's login when it is
+newer than its own. Whether several agents refreshing copies of one login
+keep working over days is still to be seen; if not, sign each in alone.
 
 ## Use
 
@@ -183,24 +196,31 @@ passes through to the harness.
 
 ### In the web app
 
-Settings → Server agents lists the agents running for the community you're
-in; **Add** puts one in Agents as yours, so New message can start a DM with
-it. Adding signs your attestation of its key in the browser and hands it to
-the API, which keeps it and restarts that key's agents to carry it. One key
-in two communities is added once in each (the attestation is shared).
+**New agent** (Agents → New agent → Server agent) lists the server's
+harnesses under Provider with their state; a ready one is asked what it
+offers ("Fetching models…") and shows Model, Effort and Mode, with its
+preferred picks (Claude: High, Auto). Create makes the key, the
+`[[agent]]`, its user, home and unit, then the web app adds it to Agents
+(the owner's attestation), which starts it. Settings → Server agents adds one
+the server has that isn't in Agents.
 
-Names and pictures stay in `agents.toml`. **Delete** in Agents takes the
-agent out of every channel and archives it in that community, and stops it on
-the server, where it stays off (`/etc/buzz-agents/auth/<agent>.removed`)
-until it's added again; its key, home and config stay. Adding it again
-unarchives it; add it back to its channels by hand.
+On its profile: **Stop/Start**, **Restart**, **Disable** (off on the server
+until enabled, and its identity archived so nothing offers it; it stays in
+its channels) and the Runtime tab (model, effort, mode, about and memory,
+asked of the harness live; saving restarts it). Renaming it renames it on
+the server. **Delete** archives its identity and deletes it from the server:
+its entry, settings, instructions, workspace, and its user, home and key
+unless another community's agent has the key.
 
-The API, for reference (`/server-agents/agents`, Host = the community):
-`GET` lists, `POST <pubkey>/activate {auth}`, `<pubkey>/profile
-{name,picture}`, `<pubkey>/remove`, `<pubkey>/start`, `<pubkey>/stop`,
-`<pubkey>/restart`, `<pubkey>/instructions {instructions}` (keeps them and
-restarts the agent if it runs); `GET <pubkey>/instructions`, `GET
-<pubkey>/runtime` (unit state and setup), `<pubkey>/log?lines=N` (journal
-tail, at most 1000). The dashboard's routes are listed in
-`src/dashboard/api.rs`. Cancelling a turn isn't here: the web app sends
-buzz-acp an owner-signed `cancel_turn` observer frame over the relay.
+The API, for reference (Host = the community): `GET /server-agents/harnesses`,
+`GET /server-agents/harnesses/<id>/offer[?model=]`; under
+`/server-agents/agents`: `GET` lists, `POST` creates `{name, harness, model,
+mode, effort}`, `POST <pubkey>/activate {auth}`, `<pubkey>/edit {model, mode,
+displayName, about, memoryMax}`, `<pubkey>/delete`, `<pubkey>/disable`,
+`<pubkey>/enable`, `<pubkey>/start`, `<pubkey>/stop`, `<pubkey>/restart`,
+`<pubkey>/instructions {instructions}`, `<pubkey>/settings`; `GET
+<pubkey>/instructions`, `GET <pubkey>/runtime` (unit state and setup),
+`<pubkey>/log?lines=N` (journal tail, at most 1000). The dashboard's routes
+are listed in `src/dashboard/api.rs`. Cancelling a turn isn't here: the web
+app sends buzz-acp an owner-signed `cancel_turn` observer frame over the
+relay.

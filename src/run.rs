@@ -10,7 +10,6 @@ use tokio::process::Command;
 use tokio::signal::unix::{signal, SignalKind};
 use tracing::{info, warn};
 
-use crate::capabilities;
 use crate::config::{Agent, Config};
 use crate::profiles;
 use crate::settings::{self, Settings};
@@ -30,17 +29,20 @@ const INHERITED_ENV: [&str; 8] = [
 
 pub async fn run(config: &Config, name: &str) -> Result<i32> {
     let agent = config.agent(name)?;
-    if config.removed_marker(agent).exists() {
-        // A clean exit: systemd doesn't start it again.
-        warn!("removed in the web app; add it there again to start it");
+    // Each a clean exit: systemd doesn't start it again.
+    if config.attestation_of(agent).is_none() {
+        warn!("not added in the web app yet; adding it there (Agents) starts it");
+        return Ok(0);
+    }
+    if config.disabled_marker(agent).exists() {
+        warn!("disabled in the web app; enabling it there starts it");
         return Ok(0);
     }
     if let Some(missing) = config.missing_sign_in(agent) {
-        // Also a clean exit: no retries against a login it doesn't have.
         warn!(
             "not signed in (no {}); `buzz-server sign-in {}` on the server signs it in and starts it",
             missing.display(),
-            agent.name
+            agent.harness.name()
         );
         return Ok(0);
     }
@@ -66,16 +68,6 @@ pub async fn run(config: &Config, name: &str) -> Result<i32> {
     child.args(&agent.args);
     let mut child = child.spawn().context("starting buzz-acp")?;
     info!(pid = child.id().unwrap_or_default(), "buzz-acp started");
-    match command(config, agent, &workspace, &key, &saved) {
-        Ok(probe) => {
-            tokio::spawn(capabilities::report(
-                probe,
-                workspace.clone(),
-                agent.model.clone(),
-            ));
-        }
-        Err(e) => warn!("capabilities: {e:#}"),
-    }
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
     // systemd signals every process in the unit at once; buzz-acp gets its
@@ -98,8 +90,8 @@ fn command(
     key: &str,
     saved: &Settings,
 ) -> Result<Command> {
-    let path = agent
-        .env
+    let agent_env = agent.all_env();
+    let path = agent_env
         .get("PATH")
         .or_else(|| config.env.get("PATH"))
         .cloned()
@@ -119,7 +111,7 @@ fn command(
     // Its session, encrypted to the owner, for the web app's Activity tab;
     // `env` may turn it off.
     command.env("BUZZ_ACP_RELAY_OBSERVER", "true");
-    for (var, value) in config.env.iter().chain(&agent.env) {
+    for (var, value) in config.env.iter().chain(&agent_env) {
         command.env(var, config.expand(agent, value));
     }
     command
@@ -155,7 +147,7 @@ fn command(
                 .env("BUZZ_ACP_SYSTEM_PROMPT", text);
         }
     }
-    for (var, file) in &agent.secrets {
+    for (var, file) in &agent.all_secrets() {
         command.env(var, config.read_home_secret(agent, file)?);
     }
     if let Some(mode) = &saved.respond_to {

@@ -30,15 +30,14 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 
 ## A new VPS, from GitHub
 
-Every build comes from the latest GitHub release of five repositories
-(sumit-m: buzz, buzz-web, buzz-agents, mage-agent, grok-imagine-agent; an
-agent's release carries its CLI, built from mage-cli or grok-imagine-cli,
+Every build comes from the latest GitHub release of its repositories
+(sumit-m: buzz, buzz-web, buzz-agents; mage-agent and grok-imagine-agent only
+once their harness is installed; an agent's release carries its CLI, built from mage-cli or grok-imagine-cli,
 whose release workflow rebuilds the agent through the `RELEASE_TOKEN`
 secret: a fine-grained token, Contents read and write on those four
 repositories, set in mage-agent, mage-cli and grok-imagine-cli, which also
-lets mage-agent read a private mage-cli). An agent's repository that isn't
-public is skipped, and that agent stays without it. Keys and secrets are
-made on the server. Nothing comes
+lets mage-agent read a private mage-cli). Keys and secrets are made on the
+server. Nothing comes
 from a dev machine.
 
 1. Make the owner's key once, on any machine, and keep the nsec in a password
@@ -63,27 +62,28 @@ from a dev machine.
    (checked against their SHA256SUMS), the encrypted data volume (below),
    the relay image, a wait for the
    domain to point here, the server `.env` (secrets made here), the stack and
-   Let's Encrypt, the agents (opus, sonnet, fable, grok, mage, imagine from
-   [vps/agents.toml.in](vps/agents.toml.in), each with a new key, as
-   members), the Grok CLI, the repository server, timers (health alerts as
-   DMs to the owner, from a status bot made here), and the restic
-   repository. Log: `/var/log/buzz-setup.log`.
+   Let's Encrypt, buzz-agents with no agents and no harnesses
+   ([vps/agents.toml.in](vps/agents.toml.in)), the web app's file server,
+   timers (health alerts as DMs to the owner, from a status bot made here),
+   and the restic repository. Log: `/var/log/buzz-setup.log`.
 4. SSH in: the login message (`buzz-server status`) shows the data
    volume's passphrase and the restic password: copy both into a password
    manager, then `buzz-server saved` (it asks for the passphrase back, then
    shreds it from the server). Then it suggests the backup disk (optional,
    now or later): attach a block storage volume in the provider's panel,
    then `buzz-server backup-disk` formats it, moves the backups onto it and
-   mounts it at `/mnt/backup` at every boot. It also lists the sign-ins
-   left.
-   Agents stay down until signed in; `buzz-server sign-in <agent>` signs one
-   in and starts it (only that one): the first Claude agent asks for a
-   long-lived token from `claude setup-token` (pasted, not echoed) and the
-   others reuse it, so you start just the models your plan has
-   (`--new-token` replaces it for all); mage takes a refresh token; grok and
-   imagine run their own login. Then turn the
-   agents on in the web app, Settings → Server agents.
-5. Open the site, Welcome → I'm already a member, and paste the owner's nsec.
+   mounts it at `/mnt/backup` at every boot. It also lists each harness
+   and its state.
+5. Install and sign in the harnesses you want, once each:
+   `buzz-server sign-in claude` (asks for a long-lived token from `claude
+   setup-token`, pasted, not echoed), `grok`, `opencode` and `imagine` run
+   their own login, `mage` takes a refresh token. Every model of a signed-in
+   harness can then be picked for new agents. Again when a login expires:
+   every agent of that harness gets the new one. `buzz-server install
+   <harness>` installs one without signing in; `buzz-server uninstall
+   <harness>` removes it with its login, once no agent uses it.
+6. Open the site, Welcome → I'm already a member, and paste the owner's nsec,
+   then create agents: Agents → New agent → Server agent.
 
 A step that fails stops setup with the reason in the log and the login
 message; fix it and run `buzz-server setup` again. A backup disk that
@@ -91,8 +91,8 @@ another server used is refused while it still holds that server's
 backups (`buzz-server wipe` on that server deletes them).
 
 **The data volume:** everything Buzz keeps (Docker's data with the stack's
-volumes, the agents' homes, keys and sign-ins, Folders, the Dashboard's
-state, the repository server's clones, the server `.env` and the restic
+volumes, the agents' homes, keys and harness logins, Folders, the
+Dashboard's state, the file server's clones, the server `.env` and the restic
 password) is on one LUKS2 volume, a sparse file
 (`/var/lib/buzz-server/data.img`, sized to the disk's free space less
 10 GB; it takes space only as data is written), mounted at
@@ -113,11 +113,10 @@ domain with its own members, channels, media, repositories and Folders, all
 owned by the server's owner. Point the new domain's DNS here, then
 `buzz-server community add <domain>` (waits for DNS, gets its certificate,
 creates it on the relay with the operator key made at setup); add it in the
-app (Add a community; you're already its owner). `buzz-server community
-agents <domain> opus sonnet …` copies agents there (same key, sign-in and
-shown name); turn them on in that community's Settings → Server agents.
-`buzz-server community remove <domain>` deletes one for good (messages,
-members, media, repositories, Folders, its agent copies), after you type its
+app (Add a community; you're already its owner), then create its agents
+there (Agents → New agent). `buzz-server community remove <domain>` deletes
+one for good (messages, members, media, repositories, Folders, its agents),
+after you type its
 domain; the last one can't go (`wipe`). The first in the list is the relay's
 home (`RELAY_URL`); removing it makes the next one home, so no community
 depends on the first. `buzz-server community list` shows them and their
@@ -153,9 +152,9 @@ while any repository's latest commit is still building (up to 45 minutes,
 then it stops with nothing changed and names the build to look at;
 `--now` takes what's released), then takes each repository's latest
 release and restarts only what changed (the relay when its image changed,
-agents whose binaries changed, Caddy when its Caddyfile changed, the
-repository server). Keys, sign-ins, the `.env` and `agents.toml` stay as
-they are. github.com can serve the previous "latest" for a minute after a
+agents whose binaries changed, Caddy when its Caddyfile changed, the file
+server), and updates the installed harnesses only. Keys, logins, the `.env`
+and `agents.toml` stay as they are. github.com can serve the previous "latest" for a minute after a
 release; run it again if it finds nothing new.
 
 **Deleting a server:** run `buzz-server wipe` first (it lists the
@@ -175,8 +174,8 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `up.sh <compose args>` | `docker compose` with the relay stack, the web client's Caddy and [compose.server.yml](compose.server.yml) (fork image, media GC on, container logs capped at 5 × 10 MB) |
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh` | Builds the image, switches `BUZZ_IMAGE` and the stack to it, then prunes dangling images and week-old build cache (never volumes) |
-| `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents' config and keys (`/etc/buzz-agents`; harness sign-ins are redone), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
-| `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) and starts the stack again |
+| `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents (`/etc/buzz-agents`: config, keys, attestations, settings, instructions, disabled marks) with each harness's login (not the harness, not agent homes), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
+| `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, only the harnesses that differ installed or uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`. `--config` also puts back `~/.config/buzz-server` (a new machine: keep the restic password off the server, point DNS at it, and stop the old server's agents first) |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh` | Every 15 minutes: each community's relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). When the findings change (a problem starts, or clears), the status bot DMs the owner in the home community; nothing while all is well. Sizes are on the Dashboard |
@@ -195,7 +194,7 @@ user's. `restic mount` needs the host's restic (`restic -r <repository>
 --password-file <password> mount <dir>`).
 
 `BACKUP_DIR` is made mode 700, and wherever it points must be private. Redis is not backed up (presence, rate limits,
-caches), nor are agent workspaces (clones).
+caches), nor are agent homes (temporary: workspaces are clones).
 
 Alerts go through the relay itself, so a problem that takes the relay or
 Caddy down shows up as a failed `buzz-health` unit
