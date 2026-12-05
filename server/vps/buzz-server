@@ -837,7 +837,7 @@ community_list() {
 }
 
 community_add() {
-  local new="${1:?usage: buzz-server community add <domain>}" list owner
+  local new="${1:?usage: buzz-server community add <domain>}" list owner out
   setup_done
   require_unlocked
   valid_domain "$new"
@@ -847,9 +847,12 @@ community_add() {
   sudo "$agents_bin" community add "wss://$new"
   apply_domains "${list[@]}" "$new"
   owner="$(env_get RELAY_OWNER_PUBKEY)"
-  operator_call POST /operator/communities \
-    "{\"host\":\"$new\",\"initial_owner_pubkey\":\"$owner\",\"create_only\":true}" >/dev/null ||
-    die "the relay didn't create $new (see above)"
+  if ! out="$(operator_call POST /operator/communities \
+    "{\"host\":\"$new\",\"initial_owner_pubkey\":\"$owner\",\"create_only\":true}")"; then
+    sudo "$agents_bin" community remove "wss://$new" >/dev/null || true
+    apply_domains "${list[@]}"
+    die "the relay didn't create $new: $out"
+  fi
   wait_https "$new"
   log "$new is a community, owned by the server's owner"
   echo "Open it in the app: Add a community > https://$new (you're already its owner)."
@@ -862,13 +865,36 @@ relay_deletions() {
   (cd "$src/buzz-agents" && server/up.sh exec -T relay buzz-admin deletions "$@") </dev/null 2>&1 |
     grep -v '"event":"deletion_'
 }
+# json_field <key>: the key of the last JSON object on stdin that has it;
+# buzz-admin prints a pretty object, compact lines or both.
+json_field() {
+  python3 -c '
+import json, sys
+text, at, found = sys.stdin.read(), 0, None
+decoder = json.JSONDecoder()
+while at < len(text):
+    brace = text.find("{", at)
+    if brace < 0:
+        break
+    try:
+        value, at = decoder.raw_decode(text, brace)
+    except ValueError:
+        at = brace + 1
+        continue
+    if isinstance(value, dict) and sys.argv[1] in value:
+        found = value[sys.argv[1]]
+if found is None:
+    sys.exit(1)
+print(found)' "$1"
+}
+
 delete_community() {
   local host="$1" by id stage
   by="$(operator_pubkey)"
   id="$(relay_deletions submit --host "$host" --requested-by "$by" --reason "buzz-server community remove" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')" || die "the relay refused to delete $host"
+    json_field id)" || die "the relay refused to delete $host"
   relay_deletions approve --approved-by "$by" "$id" >/dev/null || die "the deletion of $host ($id) wasn't approved"
-  stage="$(relay_deletions run "$id" | python3 -c 'import json, sys; print(json.load(sys.stdin)["stage"])')" ||
+  stage="$(relay_deletions run "$id" | json_field stage)" ||
     die "the deletion of $host ($id) stopped; see: buzz-admin deletions inspect $id"
   log "$host deleted ($stage)"
 }
@@ -882,7 +908,8 @@ community_remove() {
   ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
   for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
   echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
-  echo "and its agent copies. Backups taken before now still hold it."
+  echo "and its agent copies. Backups taken before now still hold it. The relay keeps"
+  echo "the domain retired: no community can use it on this server again."
   [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
   read -rp "Type $gone to delete it: " answer
   [[ "$answer" == "$gone" ]] || die "not deleted"
