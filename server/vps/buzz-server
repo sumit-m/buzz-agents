@@ -761,8 +761,8 @@ apply_domains() {
   env_set BUZZ_MEDIA_SERVER_DOMAIN "${list[0]}"
   env_set RELAY_OPERATOR_API_ORIGIN "https://${list[0]}"
   env_set BUZZ_CORS_ORIGINS "$(IFS=,; echo "${origin[*]}")"
-  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-files/env
-  (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2)
+  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-files/env || return 1
+  (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2) || return 1
   sudo systemctl restart buzz-files.service buzz-agents-api.service
 }
 
@@ -888,51 +888,65 @@ if found is None:
 print(found)' "$1"
 }
 
-delete_community() {
-  local host="$1" by id stage
-  by="$(operator_pubkey)"
-  id="$(relay_deletions submit --host "$host" --requested-by "$by" --reason "buzz-server community remove" |
-    json_field id)" || die "the relay refused to delete $host"
-  relay_deletions approve --approved-by "$by" "$id" >/dev/null || die "the deletion of $host ($id) wasn't approved"
-  stage="$(relay_deletions run "$id" | json_field stage)" ||
-    die "the deletion of $host ($id) stopped; see: buzz-admin deletions inspect $id"
-  log "$host deleted ($stage)"
+# retry <what> <command...>: up to 3 tries, 15 then 30 s apart, for what
+# passes (the relay restarting, a deletion briefly leased). Commands report
+# failure themselves: set -e is off inside a condition.
+retry() {
+  local what="$1" try
+  shift
+  for try in 1 2 3; do
+    "$@" && return 0
+    ((try < 3)) || break
+    log "$what failed; trying again in $((try * 15)) s"
+    sleep $((try * 15))
+  done
+  return 1
 }
 
-community_remove() {
-  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer name
-  setup_done
-  require_unlocked
-  read -ra list <<<"$(domains)"
-  [[ " ${list[*]} " == *" $gone "* ]] || die "$gone isn't a community here (buzz-server community list)"
-  ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
-  for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
-  echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
-  echo "and its agent copies. Backups taken before now still hold it. The relay keeps"
-  echo "the domain retired: no community can use it on this server again."
-  [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
-  read -rp "Type $gone to delete it: " answer
-  [[ "$answer" == "$gone" ]] || die "not deleted"
+# deletion_of <host>: "<id> <stage>" of the host's newest relay deletion
+# request, from `buzz-admin deletions list` on stdin (nothing if none).
+deletion_of() {
+  python3 -c '
+import json, sys
+text, host = sys.stdin.read(), sys.argv[1]
+start = text.find("[")
+requests = json.JSONDecoder().raw_decode(text, start)[0] if start >= 0 else []
+for request in requests:
+    if request.get("community_host") == host:
+        print(request["id"], request["stage"])
+        break' "$1"
+}
 
-  # Its agents, deleted as the web app deletes them: entry, settings,
-  # workspace, and the user, home and key unless another community's agent
-  # has the key.
-  for name in $(agents_in "$gone"); do
-    sudo "$agents_bin" delete-agent "$name" >/dev/null || die "couldn't delete agent $name (see above)"
-    log "deleted agent $name"
-  done
-  sudo "$agents_bin" community remove "wss://$gone" >/dev/null || die "agents.toml unchanged (see above)"
+# The relay deletes the community, the point of no return; again it carries
+# on with the request an earlier try left (or is done).
+delete_community() {
+  local host="$1" by found id="" stage=""
+  by="$(operator_pubkey)" || return 1
+  found="$(relay_deletions list --limit 1000 | deletion_of "$host")" || return 1
+  read -r id stage <<<"$found"
+  if [[ -z "$id" || "$stage" == aborted ]]; then
+    id="$(relay_deletions submit --host "$host" --requested-by "$by" --reason "buzz-server community remove" |
+      json_field id)" || return 1
+    stage=submitted
+  fi
+  if [[ "$stage" == retention_pending ]]; then
+    log "$host is deleted in the relay"
+    return 0
+  fi
+  if [[ "$stage" == submitted || "$stage" == inventoried ]]; then
+    relay_deletions approve --approved-by "$by" "$id" >/dev/null || return 1
+  fi
+  stage="$(relay_deletions run "$id" | json_field stage)" || return 1
+  [[ "$stage" == retention_pending ]] || { log "the relay's deletion $id is at $stage"; return 1; }
+  log "$host deleted in the relay"
+}
 
-  # Home moves before the old one is deleted: the relay re-creates its
-  # RELAY_URL community at every start.
-  apply_domains "${rest[@]}"
-  [[ "$gone" == "${list[0]}" ]] && status_bot
-  delete_community "$gone"
-
-  # Its Folders and their list entries; the repository server's clones went
-  # when it restarted.
-  sudo rm -rf "/srv/buzz-folders/${gone:?}"
-  sudo python3 - /var/lib/buzz-folders/folders.json "$gone" <<'EOF'
+# Its Folders and their list entries; the repository server's clones go
+# when it restarts.
+delete_folders() {
+  local host="$1"
+  sudo rm -rf "/srv/buzz-folders/${host:?}" || return 1
+  sudo python3 - /var/lib/buzz-folders/folders.json "$host" <<'EOF' || return 1
 import json, os, sys
 path, host = sys.argv[1], sys.argv[2]
 if os.path.exists(path):
@@ -946,6 +960,68 @@ if os.path.exists(path):
     os.replace(tmp, path)
 EOF
   sudo systemctl restart buzz-files.service
+}
+
+# Whether agents.toml still lists the community.
+in_agents_config() {
+  sudo python3 - /etc/buzz-agents/agents.toml "$1" <<'EOF'
+import sys, tomllib
+config, host = tomllib.load(open(sys.argv[1], "rb")), sys.argv[2]
+hosts = [c.split("://")[-1].rstrip("/") for c in config.get("communities", [])]
+sys.exit(0 if host in hosts else 1)
+EOF
+}
+
+# The steps run so that a stop anywhere can be carried on: the domain stays
+# listed until the last one, and each step skips what's done. Each is
+# retried; `community remove` again carries on after anything else (an
+# interrupted run, a refusal that stays).
+community_remove() {
+  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer name again
+  setup_done
+  require_unlocked
+  read -ra list <<<"$(domains)"
+  [[ " ${list[*]} " == *" $gone "* ]] || die "$gone isn't a community here (buzz-server community list)"
+  ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
+  for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
+  echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
+  echo "and its agent copies. Backups taken before now still hold it. The relay keeps"
+  echo "the domain retired: no community can use it on this server again. If this stops"
+  echo "part-way, run it again: it carries on from there."
+  [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
+  read -rp "Type $gone to delete it: " answer
+  [[ "$answer" == "$gone" ]] || die "not deleted"
+  again="run: buzz-server community remove $gone (it carries on)"
+
+  # Home moves first: the relay re-creates its RELAY_URL community at every
+  # start, and a deleted domain can't be created again. The domain stays
+  # listed, last, until the end.
+  if [[ "$gone" == "${list[0]}" ]]; then
+    retry "moving home to ${rest[0]}" apply_domains "${rest[@]}" "$gone" || die "home didn't move; $again"
+    status_bot
+  fi
+
+  for name in $(agents_in "$gone"); do
+    sudo systemctl stop "buzz-agent@$name.service" || true
+  done
+  retry "deleting $gone in the relay" delete_community "$gone" ||
+    die "the relay hasn't deleted $gone (buzz-admin deletions list); $again"
+  retry "deleting its Folders" delete_folders "$gone" || die "its Folders are still there; $again"
+
+  # Its agents, deleted as the web app deletes them: entry, settings,
+  # workspace, and the user, home and key unless another community's agent
+  # has the key.
+  for name in $(agents_in "$gone"); do
+    retry "deleting agent $name" sudo "$agents_bin" delete-agent "$name" ||
+      die "couldn't delete agent $name; $again"
+    log "deleted agent $name"
+  done
+  if in_agents_config "$gone"; then
+    retry "taking $gone out of agents.toml" sudo "$agents_bin" community remove "wss://$gone" ||
+      die "agents.toml still lists $gone; $again"
+  fi
+
+  retry "dropping $gone from the server" apply_domains "${rest[@]}" || die "$gone is still served; $again"
   log "$gone removed; communities: ${rest[*]}"
 }
 
