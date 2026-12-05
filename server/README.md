@@ -116,8 +116,9 @@ creates it on the relay with the operator key made at setup); add it in the
 app (Add a community; you're already its owner), then create its agents
 there (Agents → New agent). `buzz-server community remove <domain>` deletes
 one for good (messages, members, media, repositories, Folders, its agents),
-after you type its domain; the relay keeps the domain retired, so no
-community can use it on this server again. Each step is retried, and the
+after you type its domain. The relay keeps the deleted community's row,
+renamed `deleted-<id>.invalid`, so the domain is free again for a new, empty
+community (`community add`). Each step is retried, and the
 domain stays listed until the last one, so if it stops part-way, running it
 again carries on. The last one can't go (`wipe`). The first in the list is the relay's
 home (`RELAY_URL`); removing it makes the next one home, so no community

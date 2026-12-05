@@ -903,26 +903,44 @@ retry() {
   return 1
 }
 
-# deletion_of <host>: "<id> <stage>" of the host's newest relay deletion
-# request, from `buzz-admin deletions list` on stdin (nothing if none).
+# relay_sql <sql> [name=value...]: the relay's database, with each pair as
+# a psql variable (:'name' in the SQL); prints the rows, unaligned.
+relay_sql() {
+  local sql="$1" vars=() pair
+  shift
+  for pair in "$@"; do vars+=(-v "$pair"); done
+  (cd "$src/buzz-agents" && printf '%s\n' "$sql" |
+    server/up.sh exec -T postgres psql -U "$(env_get POSTGRES_USER)" -d "$(env_get POSTGRES_DB)" \
+      -XqtA -v ON_ERROR_STOP=1 "${vars[@]}")
+}
+
+# deletion_of <community id>: "<id> <stage>" of the community's newest relay
+# deletion request, from `buzz-admin deletions list` on stdin (nothing if
+# none). By id, not domain: a domain freed and used again has an older
+# community's finished request.
 deletion_of() {
   python3 -c '
 import json, sys
-text, host = sys.stdin.read(), sys.argv[1]
+text, community = sys.stdin.read(), sys.argv[1]
 start = text.find("[")
 requests = json.JSONDecoder().raw_decode(text, start)[0] if start >= 0 else []
 for request in requests:
-    if request.get("community_host") == host:
+    if request.get("community_id") == community:
         print(request["id"], request["stage"])
         break' "$1"
 }
 
 # The relay deletes the community, the point of no return; again it carries
-# on with the request an earlier try left (or is done).
+# on with the request an earlier try left, or finds the domain already freed.
 delete_community() {
-  local host="$1" by found id="" stage=""
+  local host="$1" by community found id="" stage=""
+  community="$(relay_sql "SELECT id FROM communities WHERE lower(host) = lower(:'host')" host="$host")" || return 1
+  if [[ -z "$community" ]]; then
+    log "the relay has no community at $host"
+    return 0
+  fi
   by="$(operator_pubkey)" || return 1
-  found="$(relay_deletions list --limit 1000 | deletion_of "$host")" || return 1
+  found="$(relay_deletions list --limit 1000 | deletion_of "$community")" || return 1
   read -r id stage <<<"$found"
   if [[ -z "$id" || "$stage" == aborted ]]; then
     id="$(relay_deletions submit --host "$host" --requested-by "$by" --reason "buzz-server community remove" |
@@ -939,6 +957,18 @@ delete_community() {
   stage="$(relay_deletions run "$id" | json_field stage)" || return 1
   [[ "$stage" == retention_pending ]] || { log "the relay's deletion $id is at $stage"; return 1; }
   log "$host deleted in the relay"
+}
+
+# The relay keeps a deleted community's row, under its domain, so the domain
+# can't be created again. Renamed to a name no domain can have, the row keeps
+# its id and the deletion's records, and the domain is free.
+release_domain() {
+  local host="$1" left
+  left="$(relay_sql "UPDATE communities SET host = 'deleted-' || id || '.invalid'
+      WHERE lower(host) = lower(:'host') AND deletion_state = 'tombstone' AND deleted_at IS NOT NULL;
+    SELECT count(*) FROM communities WHERE lower(host) = lower(:'host');" host="$host")" || return 1
+  [[ "$left" == 0 ]] || { log "the relay still has a community at $host"; return 1; }
+  log "$host is free for a new community"
 }
 
 # Its Folders and their list entries; the repository server's clones go
@@ -985,8 +1015,8 @@ community_remove() {
   ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
   for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
   echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
-  echo "and its agent copies. Backups taken before now still hold it. The relay keeps"
-  echo "the domain retired: no community can use it on this server again. If this stops"
+  echo "and its agent copies. Backups taken before now still hold it. The domain is"
+  echo "then free: community add can make a new, empty community there. If this stops"
   echo "part-way, run it again: it carries on from there."
   [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
   read -rp "Type $gone to delete it: " answer
@@ -994,8 +1024,8 @@ community_remove() {
   again="run: buzz-server community remove $gone (it carries on)"
 
   # Home moves first: the relay re-creates its RELAY_URL community at every
-  # start, and a deleted domain can't be created again. The domain stays
-  # listed, last, until the end.
+  # start, which a deletion in progress refuses and a freed domain would get
+  # back. The domain stays listed, last, until the end.
   if [[ "$gone" == "${list[0]}" ]]; then
     retry "moving home to ${rest[0]}" apply_domains "${rest[@]}" "$gone" || die "home didn't move; $again"
     status_bot
@@ -1006,6 +1036,7 @@ community_remove() {
   done
   retry "deleting $gone in the relay" delete_community "$gone" ||
     die "the relay hasn't deleted $gone (buzz-admin deletions list); $again"
+  retry "freeing $gone in the relay" release_domain "$gone" || die "$gone isn't free yet; $again"
   retry "deleting its Folders" delete_folders "$gone" || die "its Folders are still there; $again"
 
   # Its agents, deleted as the web app deletes them: entry, settings,
