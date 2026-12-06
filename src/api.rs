@@ -193,12 +193,20 @@ async fn handle(config_path: &Path, request: Request<Incoming>) -> Reply {
             Ok(found) => answer(found),
             Err(admin::Refused(status, message)) => boxed(reply(status, &json!({ "error": message }))),
         }
+    } else if request.method() == Method::PUT
+        && path.starts_with(&format!("{}upload/", admin::PREFIX))
+    {
+        // A link a signed request made; the browser sends the backup itself.
+        match admin::upload(&path, request.into_body()).await {
+            Ok(found) => answer(found),
+            Err(admin::Refused(status, message)) => boxed(reply(status, &json!({ "error": message }))),
+        }
     } else if request.method() == Method::OPTIONS {
         let mut response = done();
         let headers = response.headers_mut();
         headers.insert(
             ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST"),
+            HeaderValue::from_static("GET, POST, PUT"),
         );
         headers.insert(
             ACCESS_CONTROL_ALLOW_HEADERS,

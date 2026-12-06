@@ -7,8 +7,13 @@
 #   bash bootstrap.sh <user> "<ssh public key>"
 # Block storage attached later (Euronodes adds it only after ordering;
 # `buzz-server backup-disk` runs this):
-#   sudo bash ~<user>/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user>
+#   sudo bash ~<user>/src/buzz-agents/server/vps/bootstrap.sh --backup-disk <user> [--password-file <file>]
 # runs the disk step alone, moving any backups already in /mnt/backup onto it.
+# A disk that already holds Buzz backups (another server's backup volume)
+# is adopted instead: with that repository's password in <file>, its stale
+# locks cleared, this server's own snapshots copied into it, and its
+# password made this server's restic password. Without the file it exits
+# 3; with a password that doesn't open it, 4 (nothing changed either way).
 #
 # Sets up: the admin user (sudo without a password, docker, the SSH key);
 # no IPv6 on the public interface (loopback keeps ::1);
@@ -22,11 +27,15 @@
 # disk, if one is attached, as /mnt/backup (formatted only when empty).
 set -euo pipefail
 
-usage="usage: bootstrap.sh <user> <ssh public key> | --backup-disk <user>"
-disk_only=0
+usage="usage: bootstrap.sh <user> <ssh public key> | --backup-disk <user> [--password-file <file>]"
+disk_only=0 password_file=""
 if [[ "${1:-}" == --backup-disk ]]; then
   disk_only=1
   shift
+  if [[ "${2:-}" == --password-file ]]; then
+    password_file="${3:?$usage}"
+    [[ -s "$password_file" ]] || { echo "bootstrap: no password in $password_file" >&2; exit 1; }
+  fi
 fi
 user="${1:?$usage}"
 [[ $EUID -eq 0 ]] || { echo "bootstrap: run as root" >&2; exit 1; }
@@ -45,6 +54,48 @@ backup_dirs() {
   install -d -m 755 /mnt/backup
   chmod 755 /mnt/backup
   install -d -m 700 -o "$user" -g "$user" /mnt/backup/buzz
+}
+
+# adopt <disk>: the restic repository on /mnt/buzz-backup-new becomes this
+# server's: its password checked (4 when wrong), its stale locks cleared
+# (the old server may have died mid-backup), this server's own snapshots
+# copied in, the admin user made its owner, and its password this server's.
+adopt() {
+  local new=/mnt/buzz-backup-new/buzz/restic old=/mnt/backup/buzz/restic home config image
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  config="$home/.config/buzz-server"
+  image=buzz-backup:2
+  docker image inspect "$image" >/dev/null 2>&1 ||
+    docker build -q -t "$image" - < "$home/src/buzz-agents/server/backup.Dockerfile" >/dev/null
+  restic_in() {
+    docker run --rm -e RESTIC_PASSWORD_FILE=/password -v "$password_file:/password:ro" \
+      -v "$new:/repo" "$@"
+  }
+  if ! restic_in "$image" restic -r /repo --no-cache cat config >/dev/null 2>&1; then
+    echo "bootstrap: that password doesn't open the backups on $1" >&2
+    return 4
+  fi
+  # No backup or restore may run meanwhile.
+  # Called under ||, so set -e is off in here: every step checks itself.
+  if [[ -d /mnt/backup/buzz ]]; then
+    exec 9> /mnt/backup/buzz/.lock
+    flock -w 3600 9 || { echo "bootstrap: a backup or restore is still running" >&2; return 1; }
+  fi
+  log "clearing the old server's locks"
+  restic_in "$image" restic -r /repo --no-cache unlock --remove-all || return 1
+  if [[ -f "$old/config" && -s "$config/restic-password" ]]; then
+    log "copying this server's snapshots onto $1"
+    restic_in -v "$old:/from:ro" -v "$config/restic-password:/from-password:ro" "$image" \
+      restic -r /repo --no-cache copy --from-repo /from --from-password-file /from-password || {
+      echo "bootstrap: copying this server's snapshots failed; nothing changed here" >&2
+      return 1
+    }
+  fi
+  chown -R "$user:$user" /mnt/buzz-backup-new/buzz &&
+    chmod 700 /mnt/buzz-backup-new/buzz &&
+    install -m 600 -o "$user" -g "$user" "$password_file" "$config/restic-password" &&
+    install -m 600 -o "$user" -g "$user" /dev/null "$config/restic-password-saved" || return 1
+  log "the backups on $1 are this server's now; their password is this server's restic password"
 }
 
 backup_disk() {
@@ -74,23 +125,35 @@ backup_disk() {
   blkid "$backup" >/dev/null || mkfs.ext4 -q -L buzz-backup "$backup"
   uuid="$(blkid -s UUID -o value "$backup")"
   install -d -m 755 /mnt/backup
-  if [[ -n "$(ls -A /mnt/backup)" ]]; then
-    log "moving the backups in /mnt/backup onto $backup"
-    install -d /mnt/buzz-backup-new
-    mount "$backup" /mnt/buzz-backup-new
-    # A disk moved from another server keeps that server's repository
-    # unless it was wiped (buzz-server wipe); never merge two.
-    if [[ -e /mnt/buzz-backup-new/buzz/restic && -e /mnt/backup/buzz/restic ]]; then
-      umount /mnt/buzz-backup-new
-      rmdir /mnt/buzz-backup-new
-      echo "bootstrap: $backup holds another server's backups (buzz/restic); move them off or wipe it first" >&2
-      exit 1
+  install -d /mnt/buzz-backup-new
+  mount "$backup" /mnt/buzz-backup-new
+  local done_with_new='umount /mnt/buzz-backup-new; rmdir /mnt/buzz-backup-new'
+  if [[ -f /mnt/buzz-backup-new/buzz/restic/config ]]; then
+    # Another server's backup volume (unless a wipe emptied it): adopted
+    # by buzz-server backup-disk, which asks for its password.
+    if ((!disk_only)); then
+      eval "$done_with_new"
+      log "$backup holds Buzz backups; to use them here run: buzz-server backup-disk"
+      backup_dirs
+      return
     fi
+    [[ -n "$password_file" ]] || {
+      eval "$done_with_new"
+      echo "bootstrap: $backup holds Buzz backups; their password is needed" >&2
+      exit 3
+    }
+    adopt "$backup" || {
+      local code=$?
+      eval "$done_with_new"
+      exit "$code"
+    }
+    find /mnt/backup -mindepth 1 -delete
+  elif [[ -n "$(ls -A /mnt/backup)" ]]; then
+    log "moving the backups in /mnt/backup onto $backup"
     rsync -aHAX /mnt/backup/ /mnt/buzz-backup-new/
-    umount /mnt/buzz-backup-new
-    rmdir /mnt/buzz-backup-new
     find /mnt/backup -mindepth 1 -delete
   fi
+  eval "$done_with_new"
   grep -q " /mnt/backup " /etc/fstab ||
     echo "UUID=$uuid /mnt/backup ext4 defaults,nofail 0 2" >>/etc/fstab
   systemctl daemon-reload

@@ -7,7 +7,9 @@
 #   /volumes/minio           relay media (the MinIO volume)
 #   /volumes/git             relay git data
 #   /volumes/caddy           Caddy's certificates and its local authority
-#   ~/.config/buzz-server    the relay .env (and the restic password)
+#   ~/.config/buzz-server    the relay .env and the operator key; never the
+#                            restic password (the server's, like the data
+#                            volume's passphrase: no backup holds either)
 #   /etc/buzz-agents         the agents: config, Nostr keys, attestations,
 #                            markers, settings and instructions
 #   each harness's login     its sign-in store's login files (buzz-agents
@@ -20,7 +22,9 @@
 # Agent homes are left out: temporary data (workspaces are clones).
 #
 # Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; frees the space
-# of dropped ones on Sundays and checks the repository on the 1st.
+# of dropped ones on Sundays and checks the repository on the 1st. Not
+# grouped by host, so an adopted disk's snapshots from another server
+# (another host name) share one timeline with this server's.
 #
 #   server/backup.sh          a snapshot
 #   server/backup.sh --init   the password and the repository, once
@@ -156,14 +160,15 @@ restic_run "${mounts[@]}" -- backup "${tags[@]}" \
   --iexclude "$folders/**/*.db-*" --iexclude "$folders/**/*.sqlite-*" --iexclude "$folders/**/*.sqlite3-*" \
   --exclude "$folders/**/.buzz-upload-*" --exclude "$folders/**/.upload-*.tmp" \
   --exclude "$folder_list/*.tmp" \
+  --exclude "$password" --exclude "$config_dir/restic-password-saved" \
   "${paths[@]}"
 
 echo "restic forget"
-forget=(forget --tag nightly --group-by host,tags
+forget=(forget --tag nightly --group-by ''
   --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --keep-yearly 3)
 [[ "$(date -u +%u)" == 7 ]] && forget+=(--prune)
 restic_run -- "${forget[@]}" | tail -3
-restic_run -- forget --tag before-restore --group-by host --keep-last 5 > /dev/null
+restic_run -- forget --tag before-restore --group-by '' --keep-last 5 > /dev/null
 if [[ "$(date -u +%d)" == 01 ]]; then
   echo "restic check"
   restic_run -- check

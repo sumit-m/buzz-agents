@@ -10,6 +10,10 @@
 //!   POST /server-admin/backups/<id>/download            `{"url"}`, single use
 //!   GET  /server-admin/download/<token>                 the archive (tar)
 //!   POST /server-admin/backups/<id>/restore             starts the restore
+//!   POST /server-admin/upload                           `{"size"}` → `{"url"}`,
+//!                                                       single use, an hour
+//!   PUT  /server-admin/upload/<token>                   the backup (tar)
+//!   POST /server-admin/restore-file                     restores the upload
 //!   GET  /server-admin/job                              the job's progress
 
 use std::pin::Pin;
@@ -28,11 +32,18 @@ use tracing::info;
 use super::backups::OFF_MARKER;
 use super::jobs::{self, Job};
 use super::server::{now, read_json, write_json};
-use super::{read_stats, Stats, DOWNLOAD_PIPE, JOB_REQUEST, JOB_STATUS, JOB_UNIT, STALE_SECS};
+use super::{
+    read_stats, Stats, DOWNLOAD_PIPE, JOB_REQUEST, JOB_STATUS, JOB_UNIT, STALE_SECS, UPLOAD,
+};
 use crate::config::Config;
 
 pub const PREFIX: &str = "/server-admin/";
 const DOWNLOAD_SECS: u64 = 600;
+const UPLOAD_SECS: u64 = 3600;
+/// An upload nobody restored from is deleted after this (it holds secrets).
+const UPLOAD_KEEP_SECS: u64 = 6 * 3600;
+/// Room kept free on the data volume beside an upload.
+const UPLOAD_MARGIN: u64 = 256 * 1024 * 1024;
 
 /// What the handler answers: JSON, nothing, or a stream.
 pub enum Answer {
@@ -105,6 +116,14 @@ struct Pending {
 
 static DOWNLOAD: Mutex<Option<Pending>> = Mutex::new(None);
 
+struct PendingUpload {
+    token: String,
+    until: u64,
+    size: u64,
+}
+
+static UPLOAD_SLOT: Mutex<Option<PendingUpload>> = Mutex::new(None);
+
 pub async fn respond(
     host: &str,
     signer: &str,
@@ -136,6 +155,7 @@ pub async fn respond(
     use hyper::Method;
     match (method, segments.as_slice()) {
         (&Method::GET, ["dashboard"]) => {
+            drop_stale_upload();
             let mut value = json!({
                 "at": stats.at,
                 "host": host,
@@ -193,6 +213,58 @@ pub async fn respond(
                 if enabled { "on" } else { "off" }
             );
             collect_now().await;
+            Ok(Answer::Done)
+        }
+        (&Method::POST, ["upload"]) => {
+            need_whole()?;
+            #[derive(Deserialize)]
+            struct Size {
+                size: u64,
+            }
+            let Size { size } = serde_json::from_slice(body)
+                .map_err(|e| Refused(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+            if jobs::job_running().await {
+                return Err(refused(
+                    StatusCode::CONFLICT,
+                    "A restore or download is running; wait until it finishes",
+                ));
+            }
+            remove_upload();
+            let upload = super::path(UPLOAD);
+            let dir = upload.parent().unwrap_or(std::path::Path::new("/"));
+            let free = nix::sys::statvfs::statvfs(dir)
+                .map(|v| v.blocks_available() * v.fragment_size())
+                .context("reading the free space")?;
+            if free < size.saturating_add(UPLOAD_MARGIN) {
+                return Err(Refused(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    format!(
+                        "Not enough room for this backup: it needs {} MB, {} MB are free",
+                        (size + UPLOAD_MARGIN) / 1_000_000,
+                        free / 1_000_000
+                    ),
+                ));
+            }
+            let token = random_token()?;
+            *UPLOAD_SLOT.lock().expect("upload lock") = Some(PendingUpload {
+                token: token.clone(),
+                until: now() + UPLOAD_SECS,
+                size,
+            });
+            Ok(Answer::Json(
+                StatusCode::OK,
+                json!({ "url": format!("{PREFIX}upload/{token}") }),
+            ))
+        }
+        (&Method::POST, ["restore-file"]) => {
+            need_whole()?;
+            if !super::path(UPLOAD).exists() {
+                return Err(refused(
+                    StatusCode::NOT_FOUND,
+                    "No uploaded backup; upload it again",
+                ));
+            }
+            start(Job::RestoreFile).await?;
             Ok(Answer::Done)
         }
         (&Method::POST, ["backups", id, verb]) => {
@@ -274,6 +346,100 @@ pub async fn download(path: &str) -> Result<Answer, Refused> {
             buf: vec![0; 256 * 1024],
         },
     })
+}
+
+/// `PUT /server-admin/upload/<token>`: the backup a signed request made
+/// room for, streamed to `UPLOAD` (its declared size exactly), once.
+pub async fn upload(path: &str, mut body: hyper::body::Incoming) -> Result<Answer, Refused> {
+    use http_body_util::BodyExt;
+    use tokio::io::AsyncWriteExt;
+    let token = path
+        .strip_prefix(PREFIX)
+        .and_then(|rest| rest.strip_prefix("upload/"))
+        .unwrap_or_default();
+    let pending = {
+        let mut slot = UPLOAD_SLOT.lock().expect("upload lock");
+        match slot.take() {
+            Some(p) if p.token == token && now() <= p.until && !token.is_empty() => p,
+            other => {
+                *slot = other;
+                return Err(refused(
+                    StatusCode::NOT_FOUND,
+                    "This upload link has expired",
+                ));
+            }
+        }
+    };
+    let upload = super::path(UPLOAD);
+    let part = upload.with_extension("tar.part");
+    let written: Result<u64, Refused> = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&part)
+            .await
+            .context("opening the upload")?;
+        let mut written = 0u64;
+        while let Some(frame) = body.frame().await {
+            let frame =
+                frame.map_err(|e| Refused(StatusCode::BAD_REQUEST, format!("upload: {e}")))?;
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            written += data.len() as u64;
+            if written > pending.size {
+                return Err(refused(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The upload is larger than announced",
+                ));
+            }
+            file.write_all(&data).await.context("writing the upload")?;
+        }
+        file.sync_all().await.context("writing the upload")?;
+        Ok(written)
+    }
+    .await;
+    match written {
+        Ok(size) if size == pending.size => {
+            std::fs::rename(&part, &upload).context("keeping the upload")?;
+            info!("backup uploaded for a restore ({size} bytes)");
+            Ok(Answer::Done)
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(&part);
+            Err(refused(
+                StatusCode::BAD_REQUEST,
+                "The upload stopped before its end",
+            ))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+fn remove_upload() {
+    let upload = super::path(UPLOAD);
+    let _ = std::fs::remove_file(upload.with_extension("tar.part"));
+    let _ = std::fs::remove_file(&upload);
+}
+
+/// An upload nobody restored from goes after `UPLOAD_KEEP_SECS`.
+fn drop_stale_upload() {
+    let upload = super::path(UPLOAD);
+    for file in [upload.with_extension("tar.part"), upload] {
+        let old = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > UPLOAD_KEEP_SECS);
+        if old {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
 }
 
 /// Hands the job to its unit; one at a time, though a download nobody

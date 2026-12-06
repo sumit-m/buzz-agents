@@ -33,7 +33,10 @@
 #                             Folders and agents (asks for the domain)
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
-#                             they're on the main disk until then)
+#                             they're on the main disk until then); a volume
+#                             with another server's backups is adopted (asks
+#                             for their password), its snapshots restorable
+#                             from the dashboard
 #   buzz-server reboot        reboots (for updates); unlock afterwards
 #   buzz-server grow          enlarges the data volume to the disk's free
 #                             space (after a disk upgrade), live
@@ -1110,17 +1113,45 @@ disk_hint() {
 }
 
 # backup-disk: an attached empty disk (or one a wipe left) becomes
-# /mnt/backup, the backups moved onto it (bootstrap.sh --backup-disk).
+# /mnt/backup, the backups moved onto it (bootstrap.sh --backup-disk). A
+# disk holding another server's backups is adopted: its password asked for,
+# this server's snapshots copied onto it, and its password this server's
+# from then on; every old snapshot then shows in the dashboard.
 backup_disk() {
+  local code=0 pass file tries adopted=0
   if mountpoint -q /mnt/backup; then
     log "the backups already have their own disk: $(findmnt -no SOURCE /mnt/backup) at /mnt/backup"
     return
   fi
+  require_unlocked
   systemctl is-active -q buzz-backup.service && die "a backup is running; try again once it's done"
-  sudo bash "$src/buzz-agents/server/vps/bootstrap.sh" --backup-disk "$USER" || die "the backup disk isn't set up (see above)"
+  sudo bash "$src/buzz-agents/server/vps/bootstrap.sh" --backup-disk "$USER" || code=$?
+  if ((code == 3)); then
+    echo "This disk holds Buzz backups. To use them here, type their backup (restic) password"
+    echo "from your password manager; it then becomes this server's backup password."
+    for tries in 1 2 3; do
+      read -rsp "Backup password: " pass </dev/tty
+      echo
+      file="$(mktemp)"
+      printf '%s' "$pass" >"$file"
+      code=0
+      sudo bash "$src/buzz-agents/server/vps/bootstrap.sh" --backup-disk "$USER" --password-file "$file" || code=$?
+      shred -u "$file"
+      ((code == 4)) || break
+      ((tries < 3)) && echo "That password doesn't open these backups; try again."
+    done
+    ((code == 4)) && die "that password doesn't open these backups; nothing changed"
+    adopted=1
+  fi
+  ((code == 0)) || die "the backup disk isn't set up (see above)"
   mountpoint -q /mnt/backup ||
     die "no empty disk found; attach a block storage volume in your provider's panel, then run this again"
   log "backups now go to $(findmnt -no SOURCE /mnt/backup), mounted at /mnt/backup at every boot"
+  if ((adopted)); then
+    log "the backup password is now the one you typed: keep it in your password manager;"
+    log "this server's earlier backup password opens nothing any more"
+    log "every backup on the disk shows in the dashboard (Backup), ready to restore"
+  fi
 }
 
 status() {

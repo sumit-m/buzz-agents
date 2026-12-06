@@ -74,6 +74,14 @@ from a dev machine.
    then `buzz-server backup-disk` formats it, moves the backups onto it and
    mounts it at `/mnt/backup` at every boot. It also lists each harness
    and its state.
+   **Moving from a lost server:** attach its backup volume instead and run
+   `buzz-server backup-disk`: it asks for that volume's backup password,
+   copies this server's snapshots onto it and uses its password from then
+   on (the only time the backup password changes). Every old snapshot then
+   shows in the dashboard, restorable with Restore…. A downloaded backup
+   (the dashboard's Download) restores with Restore from file…. Either
+   brings the old server's data and the settings it needs; this server
+   keeps its own backup password and data volume passphrase.
 5. Install and sign in the harnesses you want, once each:
    `buzz-server sign-in claude` (asks for a long-lived token from `claude
    setup-token`, pasted, not echoed), `grok`, `opencode` and `imagine` run
@@ -178,7 +186,7 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh` | Builds the image, switches `BUZZ_IMAGE` and the stack to it, then prunes dangling images and week-old build cache (never volumes) |
 | `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents (`/etc/buzz-agents`: config, keys, attestations, settings, instructions, disabled marks) with each harness's login (not the harness, not agent homes), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
-| `restore.sh <snapshot> --yes [--config]` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, only the harnesses that differ installed or uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`. `--config` also puts back `~/.config/buzz-server` (a new machine: keep the restic password off the server, point DNS at it, and stop the old server's agents first) |
+| `restore.sh <snapshot>\|--file <backup.tar> --yes` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) or a downloaded backup (`--file`, from any server), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, only the harnesses that differ installed or uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`. Another server's backup (its relay key differs) brings the settings its data needs into `~/.config/buzz-server/.env` (relay key, database, Redis and storage passwords, domains, owner and operator keys) and its operator key, keeping this machine's own (`BACKUP_DIR`, `BUZZ_IMAGE`, ports, web paths); the restic password and the data volume's passphrase are never in a backup and never change (on a new machine: point DNS at it, and stop the old server's agents first) |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh` | Every 15 minutes: each community's relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). When the findings change (a problem starts, or clears), the status bot DMs the owner in the home community; nothing while all is well. Sizes are on the Dashboard |
@@ -190,7 +198,7 @@ backups can't help: keep one in a password manager. restic stores each chunk
 once, so a night costs only what changed. A deleted file or message stays
 restorable until the last snapshot holding it is dropped (about a year;
 3 more years for what was there on 31 December). restic, sqlite3 and their
-mounts run in the `buzz-backup:1` image ([backup.Dockerfile](backup.Dockerfile)),
+mounts run in the `buzz-backup:2` image ([backup.Dockerfile](backup.Dockerfile)),
 built on first use; restic there may read every file, so the stack's volumes
 and Folders are read without sudo, and the repository stays the admin
 user's. `restic mount` needs the host's restic (`restic -r <repository>

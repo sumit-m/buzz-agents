@@ -7,6 +7,8 @@
 //! - restore: a snapshot of the community as it is now (before-restore), the
 //!   agents stopped, `restore.sh` (the stack goes down and comes back), the
 //!   agents that ran started again.
+//! - restore-file: the same from a backup the owner uploaded (`UPLOAD`,
+//!   `restore.sh --file`), deleted afterwards whatever happened.
 
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ use tokio::process::Command;
 
 use super::backups::Paths;
 use super::server::{now, read_json, write_json};
-use super::{DOWNLOAD_PIPE, JOB_REQUEST, JOB_STATUS};
+use super::{DOWNLOAD_PIPE, JOB_REQUEST, JOB_STATUS, UPLOAD};
 use crate::units::API_USER;
 
 /// How long a download waits for the browser to start reading.
@@ -35,29 +37,32 @@ pub enum Job {
     Restore {
         snapshot: String,
     },
+    RestoreFile,
 }
 
 impl Job {
-    pub fn snapshot(&self) -> &str {
+    pub fn snapshot(&self) -> Option<&str> {
         match self {
-            Job::Download { snapshot } | Job::Restore { snapshot } => snapshot,
+            Job::Download { snapshot } | Job::Restore { snapshot } => Some(snapshot),
+            Job::RestoreFile => None,
         }
     }
 
     /// Snapshot IDs are hex.
     pub fn validate(&self) -> Result<()> {
-        let id = self.snapshot();
-        anyhow::ensure!(
-            (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()),
-            "not a snapshot ID"
-        );
+        if let Some(id) = self.snapshot() {
+            anyhow::ensure!(
+                (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit()),
+                "not a snapshot ID"
+            );
+        }
         Ok(())
     }
 
     pub fn steps(&self) -> Vec<String> {
         match self {
             Job::Download { .. } => vec!["Downloading".into()],
-            Job::Restore { .. } => vec![
+            Job::Restore { .. } | Job::RestoreFile => vec![
                 "Taking a snapshot of everything as it is now".into(),
                 "Stopping Buzz and the agents".into(),
                 "Restoring the data".into(),
@@ -137,7 +142,13 @@ pub async fn run() -> Result<()> {
     report(&status)?;
     let result = match &job {
         Job::Download { snapshot } => download(&paths, snapshot).await,
-        Job::Restore { snapshot } => restore(&paths, snapshot, &mut status).await,
+        Job::Restore { snapshot } => restore(&paths, Some(snapshot), &mut status).await,
+        Job::RestoreFile => {
+            let upload = super::path(UPLOAD);
+            let restored = restore(&paths, None, &mut status).await;
+            let _ = std::fs::remove_file(&upload);
+            restored
+        }
     };
     status.finished = Some(now());
     match &result {
@@ -203,13 +214,23 @@ async fn download(paths: &Paths, snapshot: &str) -> Result<()> {
     Ok(())
 }
 
-async fn restore(paths: &Paths, snapshot: &str, status: &mut Status) -> Result<()> {
+/// From `snapshot`, or from the uploaded backup when there is none.
+async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> Result<()> {
+    let upload = super::path(UPLOAD);
+    let upload_arg = upload.to_string_lossy().into_owned();
+    if snapshot.is_none() {
+        anyhow::ensure!(upload.exists(), "no uploaded backup");
+        // restore.sh runs as the admin user; the file stays on the data volume.
+        let admin =
+            User::from_name(&paths.admin)?.with_context(|| format!("no user {}", paths.admin))?;
+        chown(&upload, Some(admin.uid), Some(admin.gid)).context("handing the upload over")?;
+    }
     status.step = 0;
     report(status)?;
     as_admin(
         paths,
         "backup.sh",
-        &["--before-restore", snapshot],
+        &["--before-restore", snapshot.unwrap_or("file")],
         Path::new("/"),
     )
     .await?;
@@ -225,13 +246,15 @@ async fn restore(paths: &Paths, snapshot: &str, status: &mut Status) -> Result<(
 
     status.step = 2;
     report(status)?;
-    let restored = as_admin(
-        paths,
-        "restore.sh",
-        &[snapshot, "--yes", "--agents-later"],
-        Path::new("/"),
-    )
-    .await;
+    let source: Vec<&str> = match snapshot {
+        Some(id) => vec![id],
+        None => vec!["--file", &upload_arg],
+    };
+    let args: Vec<&str> = source
+        .into_iter()
+        .chain(["--yes", "--agents-later"])
+        .collect();
+    let restored = as_admin(paths, "restore.sh", &args, Path::new("/")).await;
     let tree = paths.backup_dir.join("restore");
 
     status.step = 3;
@@ -340,6 +363,9 @@ mod tests {
         let bad: Job =
             serde_json::from_str(r#"{"kind":"restore","snapshot":"latest; rm -rf /"}"#).unwrap();
         assert!(bad.validate().is_err());
+        let file: Job = serde_json::from_str(r#"{"kind":"restore-file"}"#).unwrap();
+        assert!(file.validate().is_ok());
+        assert_eq!(file.steps().len(), 4);
         assert_eq!(civil_date(20_422), "2025-11-30");
     }
 }

@@ -6,23 +6,30 @@
 # restore-agents, as root through sudo; it changes only the harnesses that
 # differ and keeps a staying harness's newer login).
 #
-#   server/restore.sh <snapshot> --yes [--config] [--agents-later]
+#   server/restore.sh <snapshot> --yes [--agents-later]
+#   server/restore.sh --file <backup.tar> --yes [--agents-later]
 #
 # <snapshot>: latest, a snapshot ID, or a UTC date (YYYY-MM-DD: that day's
-# last snapshot); `server/restic.sh snapshots` lists them. The snapshot is
-# restored to a folder beside the repository first, so a failed read leaves
-# everything as it was.
+# last snapshot); `server/restic.sh snapshots` lists them. --file takes the
+# unencrypted archive the dashboard's Download makes (restic dump), from
+# this server or any other. Either is unpacked to a folder beside the
+# repository first, so a failed read leaves everything as it was.
 #
-# --config also puts back ~/.config/buzz-server (a new machine); without it
-# the current one is kept. Owners come from names, not the snapshot's
-# numbers (IDs differ on a new machine): the Folders are the folder
-# server's (buzz-files:buzz-folders), the agents' files as `install` sets
-# them. --agents-later leaves the agents and the restored snapshot (in
+# A backup another server made (its relay key differs) brings that
+# server's settings the data needs into ~/.config/buzz-server/.env (the
+# relay key, database, Redis and storage passwords, domains, owner and
+# operator keys) and its operator key; what belongs to this machine stays
+# (BACKUP_DIR, BUZZ_IMAGE, ports, the web client paths, HEALTH_CA). A
+# backup from this server leaves the settings as they are. The restic
+# password and the data volume's passphrase are never in a backup and
+# never change here. Owners come from names, not the snapshot's numbers
+# (IDs differ on a new machine): the Folders are the folder server's
+# (buzz-files:buzz-folders), the agents' files as `install` sets them.
+# --agents-later leaves the agents and the restored snapshot (in
 # BACKUP_DIR/restore) to the caller: the dashboard's restore job, as root.
 #
-# On a new machine: keep the restic password and repository access off the
-# server, point DNS at it, and stop the old server's agents first if it
-# still runs (two servers refreshing one harness login break it).
+# On a new machine: point DNS at it, and stop the old server's agents first
+# if it still runs (two servers refreshing one harness login break it).
 #
 # Single files: server/restic.sh restore latest --include <path> --target out
 #
@@ -48,13 +55,18 @@ stack_volume() {
   echo "$volume"
 }
 
-wanted="${1:?snapshot: latest, an ID or YYYY-MM-DD}"
+wanted="${1:?snapshot: latest, an ID or YYYY-MM-DD; or --file <backup.tar>}"
 shift
-yes=0 config=0 later=0
+archive=""
+if [[ "$wanted" == --file ]]; then
+  archive="$(realpath "${1:?--file needs a path}")"
+  shift
+  [[ -f "$archive" ]] || { echo "no file $archive" >&2; exit 1; }
+fi
+yes=0 later=0
 for arg in "$@"; do
   case "$arg" in
     --yes) yes=1 ;;
-    --config) config=1 ;;
     --agents-later) later=1 ;;
     *) echo "unknown option $arg" >&2; exit 1 ;;
   esac
@@ -65,7 +77,8 @@ exec 9> "$BACKUP_DIR/.lock"
 flock -w 3600 9 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 snapshot="$wanted"
-if [[ "$wanted" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+[[ -n "$archive" ]] && snapshot="file"
+if [[ -z "$archive" && "$wanted" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   snapshot="$(restic_run -- snapshots --json --tag nightly |
     jq -r --arg day "$wanted" '[.[] | select(.time | startswith($day))] | last | .short_id // empty')"
   [[ -n "$snapshot" ]] || { echo "no snapshot on $wanted" >&2; exit 1; }
@@ -84,9 +97,17 @@ restic_image
 clear_restored
 mkdir -m 700 "$restored"
 ((later)) || trap clear_restored EXIT
-restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored
+if [[ -n "$archive" ]]; then
+  # Owners by number, as restic restore keeps them.
+  as_root -v "$archive:/backup.tar:ro" "$restic_image" \
+    tar -xpf /backup.tar -C /restored --numeric-owner
+else
+  restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored
+fi
 [[ -s "$restored/staging/postgres.dump" ]] || {
-  echo "snapshot $snapshot has no database dump" >&2
+  what="snapshot $snapshot"
+  [[ -n "$archive" ]] && what="$archive isn't a Buzz backup: it"
+  echo "$what has no database dump" >&2
   exit 1
 }
 
@@ -108,9 +129,37 @@ put_files() {
     find . -type f | while IFS= read -r file; do cp -p "$file" "/to/$file"; done'
 }
 
-if ((config)); then
-  echo "config"
-  put_back "$config_dir" "$config_dir"
+# The backup's ~/.config/buzz-server: its admin user's home may differ.
+backup_config() {
+  as_root "$restic_image" sh -c 'for f in /restored/home/*/.config/buzz-server/'"$1"' /restored/root/.config/buzz-server/'"$1"'; do [ -f "$f" ] && cat "$f" && exit 0; done; exit 1'
+}
+setting() { grep -m1 "^$1=" | cut -d= -f2-; }
+theirs="$(backup_config .env)" || { echo "the backup holds no ~/.config/buzz-server/.env" >&2; exit 1; }
+if [[ "$(setting BUZZ_RELAY_PRIVATE_KEY <<< "$theirs")" != "$(setting BUZZ_RELAY_PRIVATE_KEY < "$env_file")" ]]; then
+  echo "config: another server's backup; its data settings come with it"
+  data_settings=(BUZZ_DOMAIN BUZZ_DOMAINS RELAY_URL BUZZ_MEDIA_BASE_URL BUZZ_MEDIA_SERVER_DOMAIN
+    BUZZ_CORS_ORIGINS RELAY_OWNER_PUBKEY BUZZ_RELAY_PRIVATE_KEY BUZZ_GIT_HOOK_HMAC_SECRET
+    POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_PASSWORD
+    BUZZ_S3_ACCESS_KEY BUZZ_S3_SECRET_KEY BUZZ_S3_BUCKET BUZZ_GIT_S3_BUCKET
+    RELAY_OPERATOR_PUBKEYS RELAY_OPERATOR_API_ORIGIN)
+  merged="$(mktemp "$config_dir/.env.XXXXXX")"
+  cp "$env_file" "$merged"
+  for name in "${data_settings[@]}"; do
+    line="$(grep -m1 "^$name=" <<< "$theirs" || true)"
+    [[ -n "$line" ]] || continue
+    if grep -q "^$name=" "$merged"; then
+      NAME="$name" LINE="$line" awk 'index($0, ENVIRON["NAME"] "=") == 1 { print ENVIRON["LINE"]; next } { print }' \
+        "$merged" > "$merged.new"
+      mv "$merged.new" "$merged"
+    else
+      echo "$line" >> "$merged"
+    fi
+  done
+  chmod 600 "$merged"
+  mv "$merged" "$env_file"
+  if key="$(backup_config operator.key)"; then
+    (umask 077; printf '%s\n' "$key" > "$config_dir/operator.key")
+  fi
 fi
 
 set -a

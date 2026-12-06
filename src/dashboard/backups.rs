@@ -18,8 +18,9 @@ pub const TIMER: &str = "buzz-backup.timer";
 pub const POLICY: &[&str] = &[
     "--tag",
     "nightly",
+    // One timeline whatever the host: an adopted disk's snapshots join it.
     "--group-by",
-    "host,tags",
+    "",
     "--keep-daily",
     "7",
     "--keep-weekly",

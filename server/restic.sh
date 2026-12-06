@@ -25,7 +25,7 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/.local/share/buzz-backups}"
 repo="$BACKUP_DIR/restic"
 password="$(dirname "$env_file")/restic-password"
 restic_cache="${XDG_CACHE_HOME:-$HOME/.cache}/buzz-restic"
-restic_image=buzz-backup:1
+restic_image=buzz-backup:2
 
 restic_image() {
   docker image inspect "$restic_image" > /dev/null 2>&1 ||

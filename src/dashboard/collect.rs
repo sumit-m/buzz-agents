@@ -23,7 +23,7 @@ use crate::folders;
 use crate::units::{self, API_USER};
 
 const PROJECT: &str = "buzz-prod";
-const TOOL_IMAGE: &str = "buzz-backup:1";
+const TOOL_IMAGE: &str = "buzz-backup:2";
 const CPU_WINDOW_SECS: u64 = 300;
 const FIGURES_SECS: u64 = 600;
 const STORAGE_SECS: u64 = 600;

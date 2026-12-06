@@ -29,6 +29,9 @@ pub const JOB_UNIT: &str = "buzz-admin-job.service";
 pub const COLLECT_UNIT: &str = "buzz-admin-collect.service";
 /// A download in progress: the job writes the archive into this pipe.
 pub const DOWNLOAD_PIPE: &str = "/run/buzz-admin/download.tar";
+/// A backup the owner uploaded to restore from (on the data volume: it
+/// holds every secret unencrypted); the restore job deletes it.
+pub const UPLOAD: &str = "/var/lib/buzz-admin/upload.tar";
 /// Stats older than this don't count (the collector stopped).
 pub const STALE_SECS: u64 = 300;
 
