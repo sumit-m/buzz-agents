@@ -101,7 +101,11 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
             {
                 write(&unit_dir.join(name), &text)?;
             }
-            timers = vec!["buzz-admin-collect.timer", "buzz-backup.timer"];
+            timers = vec![
+                "buzz-admin-collect.timer",
+                "buzz-folder-access.timer",
+                "buzz-backup.timer",
+            ];
         }
         None => println!("no admin user (--admin): the dashboard and the backup timer are left out"),
     }

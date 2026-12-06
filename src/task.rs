@@ -368,10 +368,12 @@ pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<V
         .any(|a| a.name != name && a.key_name() == agent.key_name());
     if !shared {
         let user = config.user_for(&agent);
-        if User::from_name(&user)?.is_some() {
-            // Its Folder files go to the file server, so none keeps a
-            // number `useradd` could give a new agent.
-            crate::folders::normalize()?;
+        if let Some(found) = User::from_name(&user)? {
+            // Its Folder files go to the file server and its number leaves
+            // every Folder's ACL, so neither keeps a number `useradd` could
+            // give a new agent.
+            crate::folders::forget(found.uid.as_raw())?;
+            crate::folders::normalize(None, None)?;
             let status = tokio::process::Command::new("userdel")
                 .arg(&user)
                 .status()

@@ -98,11 +98,14 @@ clear_restored
 mkdir -m 700 "$restored"
 ((later)) || trap clear_restored EXIT
 if [[ -n "$archive" ]]; then
-  # Owners by number, as restic restore keeps them.
+  # Owners by number, as restic restore keeps them; never the ACLs.
   as_root -v "$archive:/backup.tar:ro" "$restic_image" \
-    tar -xpf /backup.tar -C /restored --numeric-owner
+    tar -xpf /backup.tar -C /restored --numeric-owner --no-acls --no-xattrs
 else
-  restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored
+  # Folder ACLs name users by number, which another machine gives others:
+  # never restored, buzz-agents folder-access grants them again by name.
+  restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored \
+    --exclude-xattr 'system.posix_acl_*'
 fi
 [[ -s "$restored/staging/postgres.dump" ]] || {
   what="snapshot $snapshot"

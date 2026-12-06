@@ -2,9 +2,12 @@
 //! doesn't belong in git. Members make, bind and delete them in the web app;
 //! the web client's folder server (buzz-web `server/files/folders.ts`)
 //! keeps their list (the config's `folders`) and their directories,
-//! `<root>/<community>/<name>/`, all of the `buzz-folders` group, which every
-//! agent's unit adds. buzz-acp tells an agent the Folders of the turn's
-//! channel. Here they are only listed, channel first: `#research · data`.
+//! `<root>/<community>/<name>/`, all of the `buzz-folders` group (the folder
+//! server and the admin user). An agent reaches a Folder only through its
+//! ACL, which names the agents that are members of its channel
+//! (`buzz-agents folder-access`, root, every few seconds), as the relay gates
+//! repositories. buzz-acp tells an agent the Folders of the turn's channel.
+//! Here they are only listed, channel first: `#research · data`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,12 +44,23 @@ pub struct Registry {
 /// agent that wrote it (who wrote what isn't tracked).
 pub const OWNER: &str = "buzz-files";
 
+/// The agents' Unix users (uids) that may read and write each Folder
+/// (`<root>/<community>/<name>`); a Folder not listed gets none.
+pub type Grants = BTreeMap<PathBuf, Vec<u32>>;
+
 /// Every Folder file `OWNER`'s and the group's, readable and writable by the
 /// group, whatever an agent or a restore left: the root and each
-/// community's folder 2755, Folders and their folders 2770. Root; the
-/// collector runs it every minute, so a file an agent wrote 640 is shared
-/// again shortly.
-pub fn normalize() -> Result<()> {
+/// community's folder 2755, Folders and their folders 2770. With `grants`,
+/// each Folder's files and folders also get their ACL: read and write for
+/// the agents listed, and, on folders, the same as the default for what is
+/// made in them. Without, ACLs stay as they are. `only` limits the walk to
+/// those Folders. Root: `folder-access` for the Folders whose members
+/// changed, the collector every minute for all, so a file an agent wrote
+/// 640 or moved in is shared again shortly.
+pub fn normalize(
+    grants: Option<&Grants>,
+    only: Option<&std::collections::BTreeSet<PathBuf>>,
+) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (Some(owner), Some(group)) = (
         nix::unistd::User::from_name(OWNER)?.map(|u| u.uid.as_raw()),
@@ -54,18 +68,27 @@ pub fn normalize() -> Result<()> {
     ) else {
         return Ok(());
     };
-    fn walk(path: &Path, depth: usize, owner: u32, group: u32) -> Result<()> {
+    struct Walk<'a> {
+        owner: u32,
+        group: u32,
+        grants: Option<&'a Grants>,
+        only: Option<&'a std::collections::BTreeSet<PathBuf>>,
+    }
+    fn walk(path: &Path, depth: usize, agents: Option<&[u32]>, w: &Walk) -> Result<()> {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ok(());
         };
         if meta.file_type().is_symlink() {
             return Ok(());
         }
-        if meta.uid() != owner || meta.gid() != group {
+        if depth == 2 && w.only.is_some_and(|only| !only.contains(path)) {
+            return Ok(());
+        }
+        if meta.uid() != w.owner || meta.gid() != w.group {
             nix::unistd::chown(
                 path,
-                Some(nix::unistd::Uid::from_raw(owner)),
-                Some(nix::unistd::Gid::from_raw(group)),
+                Some(nix::unistd::Uid::from_raw(w.owner)),
+                Some(nix::unistd::Gid::from_raw(w.group)),
             )?;
         }
         let mode = meta.mode() & 0o7777;
@@ -77,14 +100,241 @@ pub fn normalize() -> Result<()> {
         if wanted != mode {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))?;
         }
+        // A Folder's own folder decides for everything in it.
+        let agents = match (depth, w.grants) {
+            (2, Some(grants)) => Some(grants.get(path).map_or(&[][..], Vec::as_slice)),
+            _ => agents,
+        };
+        if let Some(agents) = agents.filter(|_| depth >= 2) {
+            acl::set(path, wanted, meta.is_dir(), agents)?;
+        }
         if meta.is_dir() {
             for entry in std::fs::read_dir(path)? {
-                walk(&entry?.path(), depth + 1, owner, group)?;
+                walk(&entry?.path(), depth + 1, agents, w)?;
             }
         }
         Ok(())
     }
-    walk(Path::new(ROOT), 0, owner, group)
+    let w = Walk {
+        owner,
+        group,
+        grants,
+        only,
+    };
+    walk(&root(), 0, None, &w)
+}
+
+/// A Unix user (an agent being deleted) out of every Folder's ACL, so a new
+/// agent given its number later reaches nothing through it. Root.
+pub fn forget(uid: u32) -> Result<()> {
+    fn walk(path: &Path, depth: usize, uid: u32) -> Result<()> {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Ok(());
+        };
+        if meta.file_type().is_symlink() {
+            return Ok(());
+        }
+        if depth >= 2 {
+            acl::forget(path, uid)?;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                walk(&entry?.path(), depth + 1, uid)?;
+            }
+        }
+        Ok(())
+    }
+    walk(&root(), 0, uid)
+}
+
+/// POSIX ACLs as Linux keeps them, in the `system.posix_acl_access` and
+/// `system.posix_acl_default` attributes: version 2, then (tag, permissions,
+/// id) entries sorted by tag and id.
+mod acl {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+    use nix::libc;
+
+    const ACCESS: &str = "system.posix_acl_access";
+    const DEFAULT: &str = "system.posix_acl_default";
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    const NO_ID: u32 = u32::MAX;
+
+    /// The ACL for `agents` on top of `mode`; None when there are no agents
+    /// (the mode alone says it all).
+    pub fn encode(mode: u32, agents: &[u32]) -> Option<Vec<u8>> {
+        if agents.is_empty() {
+            return None;
+        }
+        let group = ((mode >> 3) & 7) as u16;
+        let mut ids = agents.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut entries = vec![(USER_OBJ, ((mode >> 6) & 7) as u16, NO_ID)];
+        entries.extend(ids.into_iter().map(|id| (USER, group, id)));
+        entries.push((GROUP_OBJ, group, NO_ID));
+        entries.push((MASK, group, NO_ID));
+        entries.push((OTHER, (mode & 7) as u16, NO_ID));
+        let mut bytes = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in entries {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(perm.to_le_bytes());
+            bytes.extend(id.to_le_bytes());
+        }
+        Some(bytes)
+    }
+
+    fn read(path: &CString, name: &CString) -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; 4096];
+        // SAFETY: the buffer outlives the call and its length is passed.
+        let n = unsafe {
+            libc::lgetxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+        };
+        (n >= 0).then(|| {
+            buf.truncate(n as usize);
+            buf
+        })
+    }
+
+    fn write(path: &CString, name: &CString, value: Option<&[u8]>) -> std::io::Result<()> {
+        // SAFETY: valid C strings and a slice whose length is passed.
+        let done = unsafe {
+            match value {
+                Some(v) => libc::lsetxattr(path.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0),
+                None => libc::lremovexattr(path.as_ptr(), name.as_ptr()),
+            }
+        };
+        if done == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        // Removing what isn't there is done.
+        if value.is_none() && e.raw_os_error() == Some(libc::ENODATA) {
+            return Ok(());
+        }
+        Err(e)
+    }
+
+    /// `path`'s ACL for `agents` (and, on a folder, the default for what is
+    /// made in it); written only when it differs.
+    pub fn set(path: &Path, mode: u32, dir: bool, agents: &[u32]) -> Result<()> {
+        let c = CString::new(path.as_os_str().as_bytes())?;
+        let mut wanted = vec![(ACCESS, encode(mode, agents))];
+        if dir {
+            // What agents or the folder server make in it: shared within the
+            // group and the agents, nobody else.
+            wanted.push((DEFAULT, encode(0o770, agents)));
+        }
+        for (name, value) in wanted {
+            let n = CString::new(name)?;
+            if read(&c, &n) != value {
+                write(&c, &n, value.as_deref())
+                    .with_context(|| format!("setting {name} on {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `uid`'s entries out of `path`'s ACLs; an ACL left with no user
+    /// entries goes (the mode says the rest).
+    pub fn forget(path: &Path, uid: u32) -> Result<()> {
+        let c = CString::new(path.as_os_str().as_bytes())?;
+        for name in [ACCESS, DEFAULT] {
+            let n = CString::new(name)?;
+            let Some(bytes) = read(&c, &n) else { continue };
+            let Some(kept) = without(&bytes, uid) else { continue };
+            write(&c, &n, kept.as_deref())
+                .with_context(|| format!("setting {name} on {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// The ACL without `uid`: None when it isn't in it, Some(None) when no
+    /// user entries remain.
+    fn without(bytes: &[u8], uid: u32) -> Option<Option<Vec<u8>>> {
+        let entry = |e: &[u8]| {
+            (
+                u16::from_le_bytes([e[0], e[1]]),
+                u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+            )
+        };
+        let entries: Vec<&[u8]> = bytes.get(4..)?.chunks(8).filter(|e| e.len() == 8).collect();
+        if !entries.iter().any(|e| entry(e) == (USER, uid)) {
+            return None;
+        }
+        let kept: Vec<&[u8]> = entries.into_iter().filter(|e| entry(e) != (USER, uid)).collect();
+        if !kept.iter().any(|e| entry(e).0 == USER) {
+            return Some(None);
+        }
+        let mut out = bytes[..4].to_vec();
+        for e in kept {
+            out.extend_from_slice(e);
+        }
+        Some(Some(out))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_kernel_takes_the_acls_and_reads_them_back() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("data.csv");
+            std::fs::write(&file, "x").unwrap();
+            let me = nix::unistd::geteuid().as_raw();
+            // Ours to set without root; a filesystem without ACLs skips.
+            if let Err(e) = super::set(dir.path(), 0o2770, true, &[me + 1]) {
+                let unsupported = e
+                    .chain()
+                    .filter_map(|c| c.downcast_ref::<std::io::Error>())
+                    .any(|io| io.raw_os_error() == Some(nix::libc::EOPNOTSUPP));
+                assert!(unsupported, "{e:#}");
+                return;
+            }
+            super::set(&file, 0o660, false, &[me + 1]).unwrap();
+            let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+            let name = std::ffi::CString::new(super::ACCESS).unwrap();
+            assert_eq!(super::read(&path, &name), super::encode(0o660, &[me + 1]));
+            super::forget(&file, me + 1).unwrap();
+            assert_eq!(super::read(&path, &name), None);
+        }
+
+        #[test]
+        fn a_forgotten_user_leaves_the_acl() {
+            let both = super::encode(0o660, &[1001, 1002]).unwrap();
+            let one = super::encode(0o660, &[1002]).unwrap();
+            assert_eq!(super::without(&both, 1001), Some(Some(one.clone())));
+            assert_eq!(super::without(&one, 1002), Some(None));
+            assert_eq!(super::without(&one, 1003), None);
+        }
+
+        #[test]
+        fn an_acl_lists_its_agents_between_owner_and_group() {
+            assert_eq!(super::encode(0o2770, &[]), None);
+            let bytes = super::encode(0o660, &[1002, 1001, 1002]).unwrap();
+            let entries: Vec<(u16, u16, u32)> = bytes[4..]
+                .chunks(8)
+                .map(|e| {
+                    (
+                        u16::from_le_bytes([e[0], e[1]]),
+                        u16::from_le_bytes([e[2], e[3]]),
+                        u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+                    )
+                })
+                .collect();
+            let none = u32::MAX;
+            assert_eq!(
+                entries,
+                vec![(1, 6, none), (2, 6, 1001), (2, 6, 1002), (4, 6, none), (16, 6, none), (32, 0, none)]
+            );
+        }
+    }
 }
 
 pub fn root() -> PathBuf {

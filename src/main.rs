@@ -106,6 +106,9 @@ enum Cmd {
     /// Run the download or restore the dashboard asked for (what its root
     /// unit runs).
     AdminJob,
+    /// Let each Folder's channel's member agents in, and no others (what
+    /// its root timer runs).
+    FolderAccess,
     /// Folders: shared, unversioned directories bound to a channel.
     Folder {
         #[command(subcommand)]
@@ -239,6 +242,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Collect => dashboard::collect::collect(&config).await,
         Cmd::AdminJob => dashboard::jobs::run().await,
+        Cmd::FolderAccess => dashboard::folder_access::run(&config).await,
         Cmd::Keygen { name } => keygen(&config, &name),
         Cmd::Install { admin } => install::install(&config, &path, admin),
         Cmd::Community { command } => {

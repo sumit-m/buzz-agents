@@ -55,6 +55,31 @@ impl Database {
         self.psql(&self.superuser, &[], &sql).await.map(|_| ())
     }
 
+    /// Every channel's current members in `host`: (channel UUID, hex key).
+    /// Deleted channels and communities have none.
+    pub async fn members(&self, host: &str) -> Result<Vec<(String, String)>> {
+        const SQL: &str = "select m.channel_id::text, encode(m.pubkey, 'hex')
+            from channel_members m
+            join communities c on c.id = m.community_id
+            join channels ch on ch.community_id = m.community_id and ch.id = m.channel_id
+            where lower(c.host) = lower(:'host') and c.deleted_at is null
+              and ch.deleted_at is null and m.removed_at is null;";
+        let vars = [("host", host)];
+        let text = match self.psql(ROLE, &vars, SQL).await {
+            Ok(text) => text,
+            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
+                self.ensure_role().await?;
+                self.psql(ROLE, &vars, SQL).await?
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(text
+            .lines()
+            .filter_map(|line| line.split_once('|'))
+            .map(|(channel, key)| (channel.to_string(), key.to_string()))
+            .collect())
+    }
+
     /// One community's figures, or None when the relay doesn't serve `host`.
     /// `agents` and `bots` are this server's keys there (hex), which aren't
     /// people.

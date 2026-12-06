@@ -50,9 +50,9 @@ struct Cache {
 }
 
 /// The admin user's server checkout and its `.env`.
-struct Setup {
-    paths: Paths,
-    database: Database,
+pub(super) struct Setup {
+    pub(super) paths: Paths,
+    pub(super) database: Database,
 }
 
 fn parse_env(text: &str) -> BTreeMap<String, String> {
@@ -72,7 +72,7 @@ fn parse_env(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn setup() -> Result<Setup> {
+pub(super) fn setup() -> Result<Setup> {
     let admin = std::env::var("BUZZ_ADMIN").context("BUZZ_ADMIN (the unit sets it)")?;
     let home = User::from_name(&admin)?
         .with_context(|| format!("no user {admin}"))?
@@ -101,7 +101,9 @@ fn setup() -> Result<Setup> {
 }
 
 pub async fn collect(config: &Config) -> Result<()> {
-    if let Err(e) = crate::folders::normalize() {
+    // Ownership, modes and ACLs for every Folder, from the member agents
+    // folder-access last applied: what an agent moved in or wrote 640.
+    if let Err(e) = crate::folders::normalize(super::folder_access::last().as_ref(), None) {
         tracing::warn!("folders: {e:#}");
     }
     let setup = setup()?;

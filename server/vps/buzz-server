@@ -681,6 +681,7 @@ update() {
   fi
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
   install_agents
+  [[ "$changed" == *" buzz-agents "* ]] && units_current
   # The installed harnesses: theirs to their latest (mage and imagine from
   # the releases fetched above).
   harness update
@@ -688,6 +689,21 @@ update() {
     (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
   fi
   "$agents_bin" status
+}
+
+# The units the new buzz-agents writes (buzz-agents install: agents, API,
+# dashboard and backup timers), so a unit change reaches a running server;
+# the agents restart when theirs changed.
+units_current() {
+  local before after
+  agent_units() { sudo find /etc/systemd/system -path '*buzz-agent@*' -type f -exec cat {} + 2>/dev/null | sha256sum; }
+  before="$(agent_units)"
+  sudo "$agents_bin" --config /etc/buzz-agents/agents.toml install | tail -1
+  after="$(agent_units)"
+  if [[ "$before" != "$after" ]]; then
+    log "agent units changed; restarting the agents"
+    "$agents_bin" restart --all >/dev/null
+  fi
 }
 
 # install.sh, showing only what changed; its own failure still fails.

@@ -159,9 +159,14 @@ pub async fn run() -> Result<()> {
         }
     }
     report(&status)?;
-    // The dashboard shows the outcome at once.
+    // The dashboard shows the outcome at once, and a restore's Folders get
+    // their access (never restored) from the restored relay database: all
+    // of them, as if never applied.
+    if !matches!(job, Job::Download { .. }) {
+        let _ = std::fs::remove_file(super::path(super::FOLDER_GRANTS));
+    }
     let _ = Command::new("systemctl")
-        .args(["start", "--no-block", super::COLLECT_UNIT])
+        .args(["start", "--no-block", super::COLLECT_UNIT, super::FOLDER_ACCESS_UNIT])
         .status()
         .await;
     result
