@@ -189,12 +189,15 @@ if [[ -d "$restored$folders" ]]; then
   put_back "$folders" "$folders" --replace
   put_files "/staging/sqlite$folders" "$folders"
   put_back "$folder_list" "$folder_list" --replace
-  # The folder server's, the agents' group's; never the snapshot's numbers.
+  # The folder server's and its group's (the admin user), never the
+  # snapshot's numbers. The root stays open; each community folder is closed
+  # to all but the group (folder-access lets its Folders' agents through).
   owner="$(id -u buzz-files 2>/dev/null || echo 0):$(getent group buzz-folders | cut -d: -f3)"
   as_root -v "$folders:$folders" -e owner="$owner" -e folders="$folders" "$restic_image" sh -euc '
     chown -R "$owner" "$folders"
     find "$folders" -mindepth 2 -type d -exec chmod 2770 {} +
-    find "$folders" -maxdepth 1 -type d -exec chmod 2755 {} +
+    chmod 2755 "$folders"
+    find "$folders" -mindepth 1 -maxdepth 1 -type d -exec chmod 2750 {} +
     find "$folders" -type f -exec chmod g+rw {} +'
 fi
 

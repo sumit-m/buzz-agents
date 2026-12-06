@@ -49,11 +49,13 @@ pub const OWNER: &str = "buzz-files";
 pub type Grants = BTreeMap<PathBuf, Vec<u32>>;
 
 /// Every Folder file `OWNER`'s and the group's, readable and writable by the
-/// group, whatever an agent or a restore left: the root and each
-/// community's folder 2755, Folders and their folders 2770. With `grants`,
+/// group, whatever an agent or a restore left: the root 2755, each
+/// community's folder 2750, Folders and their folders 2770. With `grants`,
 /// each Folder's files and folders also get their ACL: read and write for
 /// the agents listed, and, on folders, the same as the default for what is
-/// made in them. Without, ACLs stay as they are. `only` limits the walk to
+/// made in them; a community's folder lets the agents of any of its Folders
+/// pass through (`--x`), so none lists another community's Folders or the
+/// names of Folders it isn't in. Without, ACLs stay as they are. `only` limits the walk to
 /// those Folders. Root: `folder-access` for the Folders whose members
 /// changed, the collector every minute for all, so a file an agent wrote
 /// 640 or moved in is shared again shortly.
@@ -93,12 +95,21 @@ pub fn normalize(
         }
         let mode = meta.mode() & 0o7777;
         let wanted = match (meta.is_dir(), depth) {
-            (true, 0 | 1) => 0o2755,
+            (true, 0) => 0o2755,
+            (true, 1) => 0o2750,
             (true, _) => mode | 0o2770,
             (false, _) => mode | 0o660,
         };
         if wanted != mode {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))?;
+        }
+        if let (1, Some(grants)) = (depth, w.grants) {
+            let through: Vec<u32> = grants
+                .iter()
+                .filter(|(folder, _)| folder.parent() == Some(path))
+                .flat_map(|(_, uids)| uids.iter().copied())
+                .collect();
+            acl::set_passage(path, wanted, &through)?;
         }
         // A Folder's own folder decides for everything in it.
         let agents = match (depth, w.grants) {
@@ -167,9 +178,14 @@ mod acl {
     const OTHER: u16 = 0x20;
     const NO_ID: u32 = u32::MAX;
 
-    /// The ACL for `agents` on top of `mode`; None when there are no agents
-    /// (the mode alone says it all).
+    /// The ACL for `agents` on top of `mode`, each with the group's
+    /// permissions; None when there are no agents (the mode alone says it
+    /// all).
     pub fn encode(mode: u32, agents: &[u32]) -> Option<Vec<u8>> {
+        encode_as(mode, agents, ((mode >> 3) & 7) as u16)
+    }
+
+    fn encode_as(mode: u32, agents: &[u32], perm: u16) -> Option<Vec<u8>> {
         if agents.is_empty() {
             return None;
         }
@@ -178,7 +194,7 @@ mod acl {
         ids.sort_unstable();
         ids.dedup();
         let mut entries = vec![(USER_OBJ, ((mode >> 6) & 7) as u16, NO_ID)];
-        entries.extend(ids.into_iter().map(|id| (USER, group, id)));
+        entries.extend(ids.into_iter().map(|id| (USER, perm, id)));
         entries.push((GROUP_OBJ, group, NO_ID));
         entries.push((MASK, group, NO_ID));
         entries.push((OTHER, (mode & 7) as u16, NO_ID));
@@ -220,6 +236,19 @@ mod acl {
             return Ok(());
         }
         Err(e)
+    }
+
+    /// A community's folder: `agents` may pass through (`--x`) but not list
+    /// it; no default, so a Folder made in it gets its own.
+    pub fn set_passage(path: &Path, mode: u32, agents: &[u32]) -> Result<()> {
+        let c = CString::new(path.as_os_str().as_bytes())?;
+        let n = CString::new(ACCESS)?;
+        let value = encode_as(mode, agents, 1);
+        if read(&c, &n) != value {
+            write(&c, &n, value.as_deref())
+                .with_context(|| format!("setting {ACCESS} on {}", path.display()))?;
+        }
+        Ok(())
     }
 
     /// `path`'s ACL for `agents` (and, on a folder, the default for what is
@@ -303,6 +332,17 @@ mod acl {
             assert_eq!(super::read(&path, &name), super::encode(0o660, &[me + 1]));
             super::forget(&file, me + 1).unwrap();
             assert_eq!(super::read(&path, &name), None);
+        }
+
+        #[test]
+        fn a_community_folder_only_lets_its_agents_through() {
+            let bytes = super::encode_as(0o2750, &[1001], 1).unwrap();
+            let perms: Vec<u16> = bytes[4..]
+                .chunks(8)
+                .map(|e| u16::from_le_bytes([e[2], e[3]]))
+                .collect();
+            // owner rwx, the agent --x, group and mask r-x, others nothing
+            assert_eq!(perms, vec![7, 1, 5, 5, 0]);
         }
 
         #[test]
