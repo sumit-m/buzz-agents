@@ -8,6 +8,7 @@ mod folders;
 mod hand_over;
 mod harnesses;
 mod install;
+mod login_refresh;
 mod profiles;
 mod restore;
 mod run;
@@ -87,6 +88,16 @@ enum Cmd {
     /// Copy a harness's sign-in into the agent's home (root, what its unit
     /// runs before each start).
     HandOver { name: String },
+    /// Refresh the Codex sign-in ahead of expiry and hand it to every Codex
+    /// agent (root; what its daily timer runs). `--force` refreshes now;
+    /// `--timer on|off` installs or removes that timer (buzz-harness does,
+    /// with Codex).
+    RefreshLogins {
+        #[arg(long)]
+        force: bool,
+        #[arg(long, value_parser = ["on", "off"])]
+        timer: Option<String>,
+    },
     /// Run the request the web app made (what the task unit runs, as root).
     Task,
     /// The agents back as a restored snapshot had them (root; restore.sh
@@ -189,6 +200,8 @@ async fn main() -> Result<()> {
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
         Cmd::HandOver { name } => hand_over::hand_over(&config, &name),
+        Cmd::RefreshLogins { timer: Some(state), .. } => login_refresh::timer(state == "on"),
+        Cmd::RefreshLogins { force, .. } => login_refresh::run(&config, force),
         Cmd::Task => task::run(&path).await,
         Cmd::RestoreAgents { restored } => restore::restore_agents(&restored, std::env::var("SUDO_USER").ok()).await,
         Cmd::DeleteAgent { name } => {

@@ -101,11 +101,11 @@ pub fn install(config: &Config, config_path: &Path, admin: Option<String>) -> Re
             {
                 write(&unit_dir.join(name), &text)?;
             }
-            timers = vec![
+            timers.extend([
                 "buzz-admin-collect.timer",
                 "buzz-folder-access.timer",
                 "buzz-backup.timer",
-            ];
+            ]);
         }
         None => println!("no admin user (--admin): the dashboard and the backup timer are left out"),
     }
@@ -279,7 +279,7 @@ fn directory(path: &Path, owner: Uid, group: Gid, mode: u32) -> Result<()> {
         .with_context(|| format!("chmod {}", path.display()))
 }
 
-fn write(path: &Path, text: &str) -> Result<()> {
+pub fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
     Ok(())
@@ -302,7 +302,7 @@ fn stale_instances(unit_dir: &Path, wanted: &[String]) -> Result<Vec<String>> {
     Ok(stale)
 }
 
-fn run(program: &str, args: &[&str]) -> Result<()> {
+pub fn run(program: &str, args: &[&str]) -> Result<()> {
     let status = Command::new(program)
         .args(args)
         .status()

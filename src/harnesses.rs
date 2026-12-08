@@ -63,6 +63,26 @@ pub const PRESETS: &[Preset] = &[
         overrides: &[],
     },
     Preset {
+        id: "codex",
+        title: "Codex",
+        harness: Harness::Codex,
+        command: "/opt/buzz-agents/codex/node_modules/.bin/codex-acp",
+        // The ChatGPT login comes from the store; no browser to sign in with.
+        env: &[("NO_BROWSER", "1")],
+        copy: &[],
+        files: &[".codex/auth.json", ".codex/config.toml"],
+        shared: &[],
+        requires: &[".codex/auth.json"],
+        installed: "/opt/buzz-agents/codex/node_modules/.bin/codex-acp",
+        memory_max: "4G",
+        models: true,
+        // The one mode that never asks; the agent's Unix user and unit are
+        // its sandbox.
+        mode: Some("agent-full-access"),
+        effort: Some("high"),
+        overrides: &[],
+    },
+    Preset {
         id: "grok",
         title: "Grok",
         harness: Harness::Grok,

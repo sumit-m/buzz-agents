@@ -186,6 +186,23 @@ alone. OpenCode 2 (`opencode.ai/v2/install`) keeps account logins in its
 database, so its sign-in takes an API key from the OpenCode console instead
 (Go included), which every agent gets as `OPENCODE_API_KEY` at each start,
 as Claude's token is. `opencode acp` runs a private server per agent.
+Grok's sign-in is now a cursor.com session of about 60 days.
+
+### Codex
+
+`buzz-harness` installs `@agentclientprotocol/codex-acp` (with the Codex CLI
+it pins) into `/opt/buzz-agents/codex`; `sign-in codex` runs `codex login
+--device-auth` as the sign-in user, keeping the login in a file. Agents get a
+copy, as for Grok. The ChatGPT login's access token lasts 10 days and its
+refresh token can be used once, so copies would sign each other out at the
+first refresh: a daily root timer (`buzz-agents refresh-logins`, installed
+and removed with Codex by `buzz-harness`) refreshes
+the store's login once less than 3 days are left and hands it to every Codex
+agent; Codex re-reads its login from disk before refreshing, so agents never
+refresh it themselves. `sudo buzz-agents refresh-logins --force` refreshes
+now. buzz-acp asks codex-acp 2.x for ACP v1 (it refuses buzz-acp's draft
+v2). New agents get Full access (`agent-full-access`, the one mode that
+never asks) and High effort.
 
 ### Folders
 

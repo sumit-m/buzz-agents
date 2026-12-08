@@ -335,6 +335,50 @@ WantedBy=timers.target
     ]
 }
 
+/// The daily refresh of the Codex sign-in (login_refresh.rs), installed and
+/// removed with Codex (`buzz-harness`).
+pub fn login_refresh_units(config_path: &Path) -> Vec<(String, String)> {
+    vec![
+        (
+            LOGIN_REFRESH_UNIT.to_string(),
+            format!(
+                "# Written by `buzz-agents install`: keeps the Codex sign-in fresh.
+[Unit]
+Description=Buzz agents sign-in refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={BIN} --config {config} refresh-logins
+TimeoutStartSec=2min
+",
+                config = config_path.display(),
+            ),
+        ),
+        (
+            LOGIN_REFRESH_TIMER.to_string(),
+            "# Written by `buzz-agents install`.
+[Unit]
+Description=Buzz agents sign-in refresh (daily)
+
+[Timer]
+OnBootSec=5min
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+"
+            .to_string(),
+        ),
+    ]
+}
+
+pub const LOGIN_REFRESH_UNIT: &str = "buzz-agents-refresh-logins.service";
+pub const LOGIN_REFRESH_TIMER: &str = "buzz-agents-refresh-logins.timer";
+
 pub fn target() -> String {
     format!(
         "# Written by `buzz-agents install`: every agent.

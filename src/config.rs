@@ -59,7 +59,6 @@ pub enum Harness {
 impl Harness {
     fn default_command(self) -> Option<&'static str> {
         match self {
-            Harness::Codex => Some("codex-acp"),
             Harness::Custom => None,
             preset => crate::harnesses::of(preset).map(|p| p.command),
         }
@@ -76,7 +75,11 @@ impl Harness {
 
     /// Modes the agent gets when none is set: buzz-acp approves nothing.
     fn default_permission_mode(self) -> Option<&'static str> {
-        matches!(self, Harness::Claude | Harness::Codex).then_some("auto")
+        match self {
+            Harness::Claude => Some("auto"),
+            Harness::Codex => Some("agent-full-access"),
+            _ => None,
+        }
     }
 
     /// Harnesses with models, whose models may offer effort levels.
@@ -160,7 +163,7 @@ fn default_folders() -> PathBuf {
     "/var/lib/buzz-folders/folders.json".into()
 }
 
-const PERMISSIVE_MODES: [&str; 2] = ["auto", "bypassPermissions"];
+const PERMISSIVE_MODES: [&str; 3] = ["auto", "bypassPermissions", "agent-full-access"];
 
 /// A model, level or mode as harnesses name them (`xhigh`, `acceptEdits`,
 /// `opencode-go/kimi-k3`).

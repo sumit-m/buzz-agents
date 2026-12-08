@@ -15,7 +15,7 @@
 #   buzz-harness node               Node (the Claude adapter, Playwright and
 #                                   the web app's file server use it)
 #
-# Harnesses: claude, grok, opencode, mage, imagine. mage and imagine come
+# Harnesses: claude, codex, grok, opencode, mage, imagine. mage and imagine come
 # from a release or checkout of mage-agent / grok-imagine-agent:
 #   MAGE_AGENT_SRC, MAGE_CLI_SRC, IMAGINE_AGENT_SRC, IMAGINE_CLI_SRC
 #   (default: ~/src of the user running sudo, as scripts/install.sh).
@@ -27,10 +27,12 @@ NODE_VERSION="${NODE_VERSION:-24.18.0}"
 # 0.95 and later speak the final ACP v2, whose initialize buzz-acp's doesn't
 # match yet.
 CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.94.0}"
+# The Codex ACP adapter; it brings the Codex CLI it was built against.
+CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.13.0}"
 # Claude Code itself (the SDK's platform binary), raised past the adapter's
 # own pin with npm overrides.
 CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.336}"
-harnesses=(claude grok opencode mage imagine)
+harnesses=(claude codex grok opencode mage imagine)
 
 src="${SRC:-$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/src}"
 MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
@@ -121,6 +123,28 @@ install_claude() {
   return 0
 }
 
+install_codex() {
+  local fresh=1 have
+  ensure_node || fresh=0
+  have="$(grep -oP '"version":\s*"\K[^"]+' "$opt/codex/node_modules/@agentclientprotocol/codex-acp/package.json" 2>/dev/null || true)"
+  if [[ "$have" != "$CODEX_ACP_VERSION" ]]; then
+    log "installing codex-acp $CODEX_ACP_VERSION"
+    mkdir -p "$opt/codex"
+    printf '{"name":"buzz-agents-codex","private":true,"dependencies":{"@agentclientprotocol/codex-acp":"%s"}}\n' \
+      "$CODEX_ACP_VERSION" >"$opt/codex/package.json"
+    (cd "$opt/codex" && umask 022 &&
+      PATH="$opt/node/bin:$PATH" \
+      NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
+        npm install --no-fund --no-audit --loglevel=error --cache "$opt/codex/.npm-cache" >/dev/null)
+    fresh=1
+  fi
+  # Its login lasts 10 days and refreshes once; a daily timer keeps it fresh
+  # for every agent (buzz-agents refresh-logins).
+  "$agents" refresh-logins --timer on >/dev/null
+  ((fresh)) && changed codex
+  return 0
+}
+
 install_grok() {
   local home
   home="$(store grok)"
@@ -206,6 +230,12 @@ sign_in() {
       [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
       save_token claude claude-token "$token"
       ;;
+    codex)
+      # A login file, not the keyring: agents get a copy of it.
+      as_store codex 'mkdir -p ~/.codex && { grep -qs "^cli_auth_credentials_store" ~/.codex/config.toml ||
+        echo "cli_auth_credentials_store = \"file\"" >>~/.codex/config.toml; } &&
+        PATH='"$opt"'/node/bin:$PATH '"$opt"'/codex/node_modules/.bin/codex login --device-auth'
+      ;;
     grok) as_store grok '~/.grok/bin/grok login --device-auth' ;;
     opencode)
       echo "An OpenCode API key: opencode.ai/console, API keys (it covers Go)."
@@ -240,6 +270,10 @@ uninstall() {
   case "$id" in
     # Node stays: the web app's file server runs on it.
     claude) rm -rf "${opt:?}/claude" ;;
+    codex)
+      "$agents" refresh-logins --timer off >/dev/null
+      rm -rf "${opt:?}/codex"
+      ;;
     mage) rm -f "$opt/bin/mage-agent" ;;
     imagine) rm -f "$opt/bin/imagine-agent" ;;
   esac
