@@ -85,10 +85,12 @@ pub const PRESETS: &[Preset] = &[
         harness: Harness::Opencode,
         command: "%store/.opencode/bin/opencode",
         env: &[("BUZZ_ACP_AGENT_ARGS", "acp")],
-        copy: &[],
-        files: &[".local/share/opencode/auth.json"],
+        // OpenCode 2 keeps account logins in its database; an API key from
+        // the OpenCode console (Go included) works from the environment.
+        copy: &[("OPENCODE_API_KEY", "opencode-api-key")],
+        files: &[],
         shared: &[],
-        requires: &[".local/share/opencode/auth.json"],
+        requires: &[],
         installed: "~/.opencode/bin/opencode",
         memory_max: "4G",
         models: true,

@@ -135,7 +135,7 @@ install_opencode() {
   home="$(store opencode)"
   [[ -x "$home/.opencode/bin/opencode" ]] && return 0
   log "installing OpenCode"
-  as_store opencode 'curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path' </dev/null >/dev/null
+  as_store opencode 'curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path' </dev/null >/dev/null
   [[ -x "$home/.opencode/bin/opencode" ]] || die "OpenCode didn't install"
 }
 
@@ -181,6 +181,16 @@ update() {
   done
 }
 
+# save_token <harness> <file> <token>: the store's login, readable by its group.
+save_token() {
+  local home
+  home="$(store "$1")"
+  (umask 077 && printf '%s\n' "$3" >"$home/$2.new")
+  chown "buzz-signin-$1:buzz-signin-$1" "$home/$2.new"
+  chmod 640 "$home/$2.new"
+  mv -f "$home/$2.new" "$home/$2"
+}
+
 sign_in() {
   local id="$1" home token
   known "$id"
@@ -194,13 +204,17 @@ sign_in() {
       echo
       [[ -n "$token" ]] || { log "skipped"; return; }
       [[ "$token" =~ ^sk-ant-[A-Za-z0-9_-]+$ ]] || die "that doesn't look like a Claude token"
-      (umask 077 && printf '%s\n' "$token" >"$home/claude-token.new")
-      chown buzz-signin-claude:buzz-signin-claude "$home/claude-token.new"
-      chmod 640 "$home/claude-token.new"
-      mv -f "$home/claude-token.new" "$home/claude-token"
+      save_token claude claude-token "$token"
       ;;
     grok) as_store grok '~/.grok/bin/grok login --device-auth' ;;
-    opencode) as_store opencode '~/.opencode/bin/opencode auth login' ;;
+    opencode)
+      echo "An OpenCode API key: opencode.ai/console, API keys (it covers Go)."
+      read -rsp "OpenCode API key (Enter skips): " token
+      echo
+      [[ -n "$token" ]] || { log "skipped"; return; }
+      [[ "$token" =~ ^[A-Za-z0-9_-]{20,}$ ]] || die "that doesn't look like an OpenCode API key"
+      save_token opencode opencode-api-key "$token"
+      ;;
     mage)
       read -rsp "mage.space refresh token (mage-cli README: refresh token; Enter skips): " token
       echo

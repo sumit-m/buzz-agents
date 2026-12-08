@@ -111,13 +111,14 @@ fn command(
     // Its session, encrypted to the owner, for the web app's Activity tab;
     // `env` may turn it off.
     command.env("BUZZ_ACP_RELAY_OBSERVER", "true");
+    // `pool::prompt` logs each turn's start and end; `env` may raise it, such
+    // as `acp::wire=debug` to see what the harness sends.
+    command.env("RUST_LOG", "buzz_acp=info,pool::prompt=info");
     for (var, value) in config.env.iter().chain(&agent_env) {
         command.env(var, config.expand(agent, value));
     }
     command
         .env("NO_COLOR", "1")
-        // `pool::prompt` logs each turn's start and end.
-        .env("RUST_LOG", "buzz_acp=info,pool::prompt=info")
         .env("PATH", &path)
         .env("BUZZ_RELAY_URL", config.relay_for(agent))
         // buzz-acp lists the turn's channel's Folders (folders.rs).

@@ -176,9 +176,13 @@ buzz-agents install`.
 Their CLIs install into their sign-in user's home and update themselves
 (`buzz-harness update`); every agent runs that copy. Their state is per Unix
 user (a 0600 login, a 0700 background-service folder), so each agent keeps
-its own `~/.grok` or OpenCode data, and gets the store's login when it is
-newer than its own. Whether several agents refreshing copies of one login
-keep working over days is still to be seen; if not, sign each in alone.
+its own `~/.grok` or OpenCode data. Grok's agents get the store's login when
+it is newer than their own; whether several agents refreshing copies of one
+login keep working over days is still to be seen; if not, sign each in
+alone. OpenCode 2 (`opencode.ai/v2/install`) keeps account logins in its
+database, so its sign-in takes an API key from the OpenCode console instead
+(Go included), which every agent gets as `OPENCODE_API_KEY` at each start,
+as Claude's token is. `opencode acp` runs a private server per agent.
 
 ### Folders
 
