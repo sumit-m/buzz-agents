@@ -10,12 +10,12 @@
 #   buzz-server update [--now]  each repository's latest release, restarting
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released)
-#   buzz-server sign-in <harness>  installs a harness if missing and signs
-#                             it in (claude, grok, opencode, mage, imagine);
-#                             every model of it can then be picked for new
-#                             agents in the web app (Agents > New agent).
-#                             Again when its login expires: every agent of it
-#                             gets the new one
+#   buzz-server sign-in <harness>  installs a harness and signs it in
+#                             (claude, grok, opencode, mage, imagine); the
+#                             models in the harness can be picked for new
+#                             agents from the web app (Agents > New agent).
+#                             Sign-in after login expires: every agent of
+#                             harness gets the new credentials
 #   buzz-server status        setup's state, what to save and each harness's
 #                             state (the login message)
 #   buzz-server unlock        after a boot: opens the encrypted data volume
@@ -28,9 +28,9 @@
 #                             one (the relay's own) first, with their agents
 #   buzz-server community add <domain>  a new community at <domain> (point
 #                             its DNS here first), owned by the server's owner
-#   buzz-server community remove <domain>  deletes that community for good:
-#                             its messages, members, media, repositories,
-#                             Folders and agents (asks for the domain)
+#   buzz-server community remove <domain>  deletes a community: its messages,
+#                             members, media, repositories, Folders and agents
+#                             are permanently removed (asks for the domain)
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
 #                             they're on the main disk until then); a volume
