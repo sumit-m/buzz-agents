@@ -11,7 +11,7 @@
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released)
 #   buzz-server sign-in <harness>  installs a harness and signs it in
-#                             (claude, grok, opencode, mage, imagine); the
+#                             (claude, codex, grok, opencode, mage, imagine); the
 #                             models in the harness can be picked for new
 #                             agents from the web app (Agents > New agent).
 #                             Sign-in after login expires: every agent of
@@ -87,7 +87,7 @@ declare -A assets=(
 # grok-imagine-cli).
 required=(buzz buzz-web buzz-agents)
 declare -A harness_repo=([mage]=mage-agent [imagine]=grok-imagine-agent)
-harness_names=(claude grok opencode mage imagine)
+harness_names=(claude codex grok opencode mage imagine)
 harness_bin=/opt/buzz-agents/bin/buzz-harness
 
 # The encrypted data volume: a sparse file with LUKS2 and ext4, whose

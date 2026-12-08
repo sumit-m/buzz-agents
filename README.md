@@ -19,7 +19,7 @@ host. An agent that should reach more runs outside Buzz.
   cloud metadata address. Only the agent's own home is writable.
 - **Keys** live in `/etc/buzz-agents/secrets`, which agents can't read; each
   unit gets only its own as a systemd credential.
-- **Harnesses** (presets, `src/harnesses.rs`): claude, grok, opencode, mage,
+- **Harnesses** (presets, `src/harnesses.rs`): claude, codex, grok, opencode, mage,
   imagine. Each is signed in once, as a keyless user of its own,
   `buzz-signin-<harness>` (its sign-in store), and every agent of it gets
   that login: before each start, `buzz-agents hand-over` (root) copies a
@@ -126,7 +126,7 @@ look at and clean up what agents leave; other agents can't.
 3. Install and sign in the harnesses wanted, as root:
 
    ```sh
-   sudo buzz-harness sign-in claude    # or grok, opencode, mage, imagine
+   sudo buzz-harness sign-in claude    # or codex, grok, opencode, mage, imagine
    ```
 
    claude downloads Node from nodejs.org (checked against its checksums) and
