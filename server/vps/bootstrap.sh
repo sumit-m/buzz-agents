@@ -2,7 +2,7 @@
 # First-boot setup for a Buzz VPS on Ubuntu 26.04 LTS: the generic base
 # buzz-server setup builds on. No secrets, no domain. Safe to run again.
 #
-# From the recipe (cloud-init.sh): first-boot.sh runs it from buzz-agents'
+# From the recipe (recipe.yaml): first-boot.sh runs it from buzz-agents'
 # latest release. On a bare VPS, as root:
 #   bash bootstrap.sh <user> "<ssh public key>"
 # Block storage attached later (Euronodes adds it only after ordering;

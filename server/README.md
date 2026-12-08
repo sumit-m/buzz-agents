@@ -46,10 +46,13 @@ from a dev machine.
    ```sh
    sk=$(nak key generate); nak encode nsec "$sk"; nak key public "$sk" | nak encode npub; unset sk
    ```
-2. The recipe: `server/vps/cloud-init.sh > recipe.yaml`, then fill the five
+2. The recipe: copy [vps/recipe.yaml](vps/recipe.yaml), then fill the five
    blank values at its top (the comment there says what each is:
    `hostname`, `ADMIN_USER`, `SSH_PUBLIC_KEY`, `BUZZ_DOMAIN`, `OWNER_NPUB`).
-   Paste it into the recipe field when ordering. A blank value stops first
+   Paste it into the recipe field when ordering. It stays the same across
+   releases: first boot fetches `first-boot.sh` from the latest release, so
+   setup changes reach new servers without a new recipe. A fork changes the
+   owner in its download link. A blank value stops first
    boot with a message in `/var/log/cloud-init-output.log`.
 3. Point the domain's DNS (A record) at the new server's IP. Nothing else by
    hand: [vps/first-boot.sh](vps/first-boot.sh) makes your user and key,

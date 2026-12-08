@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# First boot of a Buzz server, from the recipe (cloud-init.sh embeds this):
+# First boot of a Buzz server, from the recipe (recipe.yaml fetches this
+# from the latest release, which publishes it beside the build):
 # the admin user with its SSH key first, then buzz-agents' latest release,
 # bootstrap.sh from it, and buzz-setup.service, which runs `buzz-server
 # setup` until the server is done (it survives the first-boot reboot).
