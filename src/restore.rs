@@ -25,7 +25,14 @@ use crate::harnesses::{self, State};
 
 const HARNESS: &str = "/opt/buzz-agents/bin/buzz-harness";
 
-pub async fn restore_agents(restored: &Path) -> Result<()> {
+/// `admin`: the server's admin user, whose `~/src` holds the harness
+/// releases and who joins the admin group (sudo's caller, or the dashboard's).
+pub async fn restore_agents(restored: &Path, admin: Option<String>) -> Result<()> {
+    let src = match &admin {
+        Some(name) => Some(User::from_name(name)?.with_context(|| format!("no user {name}"))?.dir.join("src")),
+        None => None,
+    };
+    let harness = |args: &[&str]| harness(args, src.as_deref());
     let config_path = Path::new(DEFAULT_CONFIG);
     let snapshot_config = restored.join(config_path.strip_prefix("/")?);
     anyhow::ensure!(
@@ -104,7 +111,7 @@ pub async fn restore_agents(restored: &Path) -> Result<()> {
         }
     }
 
-    crate::install::install(&config, config_path, std::env::var("SUDO_USER").ok())?;
+    crate::install::install(&config, config_path, admin)?;
     let units: Vec<String> = config
         .agents
         .iter()
@@ -131,11 +138,13 @@ pub async fn restore_agents(restored: &Path) -> Result<()> {
     Ok(())
 }
 
-fn harness(args: &[&str]) -> bool {
-    Command::new(HARNESS)
-        .args(args)
-        .status()
-        .is_ok_and(|status| status.success())
+fn harness(args: &[&str], src: Option<&Path>) -> bool {
+    let mut command = Command::new(HARNESS);
+    command.args(args);
+    if let Some(src) = src {
+        command.env("SRC", src);
+    }
+    command.status().is_ok_and(|status| status.success())
 }
 
 fn copy_files(from: &Path, to: &Path) -> Result<()> {

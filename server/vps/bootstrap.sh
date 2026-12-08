@@ -68,12 +68,18 @@ adopt() {
   docker image inspect "$image" >/dev/null 2>&1 ||
     docker build -q -t "$image" - < "$home/src/buzz-agents/server/backup.Dockerfile" >/dev/null
   restic_in() {
-    docker run --rm -e RESTIC_PASSWORD_FILE=/password -v "$password_file:/password:ro" \
-      -v "$new:/repo" "$@"
+    docker run --rm --cap-add DAC_READ_SEARCH -e RESTIC_PASSWORD_FILE=/password \
+      -v "$password_file:/password:ro" -v "$new:/repo" "$@"
   }
-  if ! restic_in "$image" restic -r /repo --no-cache cat config >/dev/null 2>&1; then
+  local code=0
+  restic_in "$image" restic -r /repo --no-cache cat config >/dev/null || code=$?
+  # restic's exit code 12: a wrong password.
+  if ((code == 12)); then
     echo "bootstrap: that password doesn't open the backups on $1" >&2
     return 4
+  elif ((code)); then
+    echo "bootstrap: restic couldn't read the backups on $1 (exit $code)" >&2
+    return 1
   fi
   # No backup or restore may run meanwhile.
   # Called under ||, so set -e is off in here: every step checks itself.
@@ -85,7 +91,8 @@ adopt() {
   restic_in "$image" restic -r /repo --no-cache unlock --remove-all || return 1
   if [[ -f "$old/config" && -s "$config/restic-password" ]]; then
     log "copying this server's snapshots onto $1"
-    restic_in -v "$old:/from:ro" -v "$config/restic-password:/from-password:ro" "$image" \
+    # Not read-only: restic locks the repository it copies from too.
+    restic_in -v "$old:/from" -v "$config/restic-password:/from-password:ro" "$image" \
       restic -r /repo --no-cache copy --from-repo /from --from-password-file /from-password || {
       echo "bootstrap: copying this server's snapshots failed; nothing changed here" >&2
       return 1

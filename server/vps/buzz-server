@@ -1441,6 +1441,8 @@ case "${1:-}" in
   wipe) wipe ;;
   community) shift; community "$@" ;;
   install | uninstall) utility "$1" "${2:-}" ;;
+  # restore.sh: the releases (mage, imagine) a restored agents.toml needs.
+  harness-releases) shift; for id in "$@"; do harness_fetch "$id"; done ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

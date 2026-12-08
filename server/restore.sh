@@ -204,6 +204,17 @@ fi
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
+# mage and imagine come as releases that only buzz-server fetches; a new
+# server has none of those its restored agents need yet.
+if command -v buzz-server >/dev/null; then
+  mapfile -t used < <(as_root "$restic_image" cat /restored/etc/buzz-agents/agents.toml 2>/dev/null |
+    sed -n 's/^harness = "\(.*\)"$/\1/p' | sort -u)
+  if ((${#used[@]})); then
+    buzz-server harness-releases "${used[@]}" ||
+      echo "couldn't fetch every harness release; those agents wait for buzz-server sign-in"
+  fi
+fi
+
 if ((!later)); then
   echo "agents"
   sudo "${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}" restore-agents "$restored"

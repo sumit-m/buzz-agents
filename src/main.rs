@@ -190,7 +190,7 @@ async fn main() -> Result<()> {
         Cmd::Check => check(&config),
         Cmd::HandOver { name } => hand_over::hand_over(&config, &name),
         Cmd::Task => task::run(&path).await,
-        Cmd::RestoreAgents { restored } => restore::restore_agents(&restored).await,
+        Cmd::RestoreAgents { restored } => restore::restore_agents(&restored, std::env::var("SUDO_USER").ok()).await,
         Cmd::DeleteAgent { name } => {
             task::delete(&path, &config, &name).await?;
             Ok(())

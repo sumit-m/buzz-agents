@@ -267,7 +267,7 @@ async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> 
     // The agents as the snapshot had them (they start themselves); after a
     // failed data restore, the ones that ran.
     let agents = match &restored {
-        Ok(()) => crate::restore::restore_agents(&tree).await,
+        Ok(()) => crate::restore::restore_agents(&tree, Some(paths.admin.clone())).await,
         Err(_) => {
             if !running.is_empty() {
                 let mut start = Command::new("systemctl");

@@ -160,7 +160,7 @@ install_media() {
 install_mage() { install_media mage mage-agent "$MAGE_AGENT_SRC" "$MAGE_CLI_SRC" mage; }
 install_imagine() { install_media imagine imagine-agent "$IMAGINE_AGENT_SRC" "$IMAGINE_CLI_SRC" imagine; }
 
-install() {
+add_harness() {
   known "$1"
   store "$1" >/dev/null
   "install_$1"
@@ -184,7 +184,7 @@ update() {
 sign_in() {
   local id="$1" home token
   known "$id"
-  [[ "$(state "$id")" == not-installed ]] && install "$id"
+  [[ "$(state "$id")" == not-installed ]] && add_harness "$id"
   home="$(store "$id")"
   case "$id" in
     claude)
@@ -249,7 +249,7 @@ list() {
 
 case "${1:-}" in
   list) list ;;
-  install) install "${2:?usage: buzz-harness install <harness>}" ;;
+  install) add_harness "${2:?usage: buzz-harness install <harness>}" ;;
   sign-in) sign_in "${2:?usage: buzz-harness sign-in <harness>}" ;;
   update) shift; update "$@" ;;
   uninstall) uninstall "${2:?usage: buzz-harness uninstall <harness>}" ;;
