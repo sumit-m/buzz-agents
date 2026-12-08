@@ -3,7 +3,8 @@
 //! collector, which can read the agents' keys, decrypts them with the agent's.
 //! A harness's own cost is kept as reported; turns without one (Grok, and
 //! OpenCode Go, which reports $0 as it is in the subscription) keep their
-//! tokens by model for the dashboard to price.
+//! tokens by model for the dashboard to price. A $0 turn without tokens is a
+//! free one (mage in unlimited mode), kept as $0.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +21,8 @@ pub struct Turn {
     pub model: Option<String>,
     #[serde(flatten)]
     pub tokens: Tokens,
-    /// USD the harness reported; none when it reported none or $0.
+    /// USD the harness reported; none when it reported none, or $0 for
+    /// tokens (priced from them instead).
     pub cost: Option<f64>,
 }
 
@@ -51,6 +53,9 @@ pub struct Usage {
     pub tokens: Tokens,
     /// USD the harness reported for its turns.
     pub cost: f64,
+    /// Whether any turn reported a cost, so $0 means free rather than unknown.
+    #[serde(default)]
+    pub cost_reported: bool,
     /// Tokens of turns without a reported cost, by model, for the dashboard
     /// to price at list prices.
     pub unpriced: BTreeMap<String, Tokens>,
@@ -82,20 +87,24 @@ pub fn parse(agent: &str, at: u64, payload: &str) -> Option<Turn> {
     let counts = payload.turn?;
     let cache_read = counts.cache_read_tokens.unwrap_or(0);
     let cache_write = counts.cache_write_tokens.unwrap_or(0);
+    let tokens = Tokens {
+        input: counts
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_sub(cache_read + cache_write),
+        output: counts.output_tokens.unwrap_or(0),
+        cache_read,
+        cache_write,
+    };
+    let free = tokens == Tokens::default();
     Some(Turn {
         agent: agent.to_string(),
         at,
         model: payload.model,
-        tokens: Tokens {
-            input: counts
-                .input_tokens
-                .unwrap_or(0)
-                .saturating_sub(cache_read + cache_write),
-            output: counts.output_tokens.unwrap_or(0),
-            cache_read,
-            cache_write,
-        },
-        cost: counts.cost_usd.filter(|usd| usd.is_finite() && *usd > 0.0),
+        cost: counts
+            .cost_usd
+            .filter(|usd| usd.is_finite() && (*usd > 0.0 || (*usd == 0.0 && free))),
+        tokens,
     })
 }
 
@@ -127,7 +136,10 @@ pub fn windows<'a>(
         }
         usage.tokens.add(&turn.tokens);
         match turn.cost {
-            Some(usd) => usage.cost += usd,
+            Some(usd) => {
+                usage.cost += usd;
+                usage.cost_reported = true;
+            }
             None => {
                 let name = turn.model.as_deref().or(model).unwrap_or_default();
                 let name = name.rsplit('/').next().unwrap_or(name).to_string();
@@ -176,9 +188,17 @@ mod tests {
         assert_eq!(recent.cost, 0.0);
         assert_eq!(recent.unpriced.get("kimi-k3"), Some(&kimi));
         assert_eq!(before.tokens, kimi, "70 days ago is outside both");
+        assert!(!recent.cost_reported);
         let (claude, _) = windows(&turns, "a", Some("opus"), now);
         assert_eq!(claude.cost, 0.1);
         assert!(claude.unpriced.is_empty());
+
+        // mage reports $0 without tokens: free, not unknown.
+        let mage = r#"{"harness":"mage-agent","model":null,"turn":{"inputTokens":null,
+            "outputTokens":null,"totalTokens":null,"costUsd":0},"deltaReliable":true}"#;
+        let mage = [parse("m", now - day, mage).unwrap()];
+        let (recent, _) = windows(&mage, "m", None, now);
+        assert_eq!((recent.cost, recent.cost_reported), (0.0, true));
     }
 
     #[test]
