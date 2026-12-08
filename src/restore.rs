@@ -7,8 +7,9 @@
 //!    markers, settings and instructions.
 //! 3. Harnesses, only what differs: one a restored agent uses that is
 //!    missing is installed (its latest version) and gets the snapshot's
-//!    login; one no restored agent uses is uninstalled; one that stays keeps
-//!    its login, which is newer (refreshing logins invalidate older ones).
+//!    login; one no restored agent uses stays, signed in, for agents added
+//!    later; one that stays keeps its login, which is newer (refreshing
+//!    logins invalidate older ones).
 //!    A failed install doesn't stop the restore: its agents wait.
 //! 4. Users, homes, owners (by name) and units, as `install`.
 //! 5. The agents start; those waiting for a sign-in exit at once.
@@ -73,14 +74,7 @@ pub async fn restore_agents(restored: &Path, admin: Option<String>) -> Result<()
             .filter(|a| a.harness == preset.harness)
             .map(|a| a.name.as_str())
             .collect();
-        let installed = preset.state(&config.homes) != State::NotInstalled;
-        if used.is_empty() {
-            if installed && !harness(&["uninstall", preset.id]) {
-                println!("{}: couldn't uninstall it", preset.id);
-            }
-            continue;
-        }
-        if installed {
+        if used.is_empty() || preset.state(&config.homes) != State::NotInstalled {
             continue;
         }
         if !harness(&["install", preset.id]) {
