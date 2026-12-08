@@ -4,8 +4,8 @@
 //!
 //! - download: `restic dump <snapshot> / --archive tar` into a pipe the API
 //!   streams to the owner's browser.
-//! - restore: a snapshot of the community as it is now (before-restore), the
-//!   agents stopped, `restore.sh` (the stack goes down and comes back), the
+//! - restore: a snapshot of the community as it is now (before-restore;
+//!   `safety: false` skips it), the agents stopped, `restore.sh` (the stack goes down and comes back), the
 //!   agents that ran started again.
 //! - restore-file: the same from a backup the owner uploaded (`UPLOAD`,
 //!   `restore.sh --file`), deleted afterwards whatever happened.
@@ -36,15 +36,24 @@ pub enum Job {
     },
     Restore {
         snapshot: String,
+        #[serde(default = "yes")]
+        safety: bool,
     },
-    RestoreFile,
+    RestoreFile {
+        #[serde(default = "yes")]
+        safety: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Job {
     pub fn snapshot(&self) -> Option<&str> {
         match self {
-            Job::Download { snapshot } | Job::Restore { snapshot } => Some(snapshot),
-            Job::RestoreFile => None,
+            Job::Download { snapshot } | Job::Restore { snapshot, .. } => Some(snapshot),
+            Job::RestoreFile { .. } => None,
         }
     }
 
@@ -62,12 +71,16 @@ impl Job {
     pub fn steps(&self) -> Vec<String> {
         match self {
             Job::Download { .. } => vec!["Downloading".into()],
-            Job::Restore { .. } | Job::RestoreFile => vec![
-                "Taking a snapshot of everything as it is now".into(),
-                "Stopping Buzz and the agents".into(),
-                "Restoring the data".into(),
-                "Starting Buzz and the agents".into(),
-            ],
+            Job::Restore { safety, .. } | Job::RestoreFile { safety } => [
+                "Taking a snapshot of everything as it is now",
+                "Stopping Buzz and the agents",
+                "Restoring the data",
+                "Starting Buzz and the agents",
+            ]
+            .into_iter()
+            .skip(usize::from(!safety))
+            .map(String::from)
+            .collect(),
         }
     }
 }
@@ -142,10 +155,12 @@ pub async fn run() -> Result<()> {
     report(&status)?;
     let result = match &job {
         Job::Download { snapshot } => download(&paths, snapshot).await,
-        Job::Restore { snapshot } => restore(&paths, Some(snapshot), &mut status).await,
-        Job::RestoreFile => {
+        Job::Restore { snapshot, safety } => {
+            restore(&paths, Some(snapshot), *safety, &mut status).await
+        }
+        Job::RestoreFile { safety } => {
             let upload = super::path(UPLOAD);
-            let restored = restore(&paths, None, &mut status).await;
+            let restored = restore(&paths, None, *safety, &mut status).await;
             let _ = std::fs::remove_file(&upload);
             restored
         }
@@ -219,8 +234,14 @@ async fn download(paths: &Paths, snapshot: &str) -> Result<()> {
     Ok(())
 }
 
-/// From `snapshot`, or from the uploaded backup when there is none.
-async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> Result<()> {
+/// From `snapshot`, or from the uploaded backup when there is none; the
+/// before-restore snapshot first unless `safety` is off (its step dropped).
+async fn restore(
+    paths: &Paths,
+    snapshot: Option<&str>,
+    safety: bool,
+    status: &mut Status,
+) -> Result<()> {
     let upload = super::path(UPLOAD);
     let upload_arg = upload.to_string_lossy().into_owned();
     if snapshot.is_none() {
@@ -230,17 +251,20 @@ async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> 
             User::from_name(&paths.admin)?.with_context(|| format!("no user {}", paths.admin))?;
         chown(&upload, Some(admin.uid), Some(admin.gid)).context("handing the upload over")?;
     }
-    status.step = 0;
-    report(status)?;
-    as_admin(
-        paths,
-        "backup.sh",
-        &["--before-restore", snapshot.unwrap_or("file")],
-        Path::new("/"),
-    )
-    .await?;
+    let skip = usize::from(!safety);
+    if safety {
+        status.step = 0;
+        report(status)?;
+        as_admin(
+            paths,
+            "backup.sh",
+            &["--before-restore", snapshot.unwrap_or("file")],
+            Path::new("/"),
+        )
+        .await?;
+    }
 
-    status.step = 1;
+    status.step = 1 - skip;
     report(status)?;
     let running = running_agents().await;
     if !running.is_empty() {
@@ -249,7 +273,7 @@ async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> 
         stop.status().await.context("stopping the agents")?;
     }
 
-    status.step = 2;
+    status.step = 2 - skip;
     report(status)?;
     let source: Vec<&str> = match snapshot {
         Some(id) => vec![id],
@@ -262,7 +286,7 @@ async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> 
     let restored = as_admin(paths, "restore.sh", &args, Path::new("/")).await;
     let tree = paths.backup_dir.join("restore");
 
-    status.step = 3;
+    status.step = 3 - skip;
     report(status)?;
     // The agents as the snapshot had them (they start themselves); after a
     // failed data restore, the ones that ran.
@@ -281,7 +305,7 @@ async fn restore(paths: &Paths, snapshot: Option<&str>, status: &mut Status) -> 
         let _ = std::fs::remove_dir_all(&tree);
     }
     if restored.is_err() {
-        status.step = 2;
+        status.step = 2 - skip;
     }
     restored.and(agents)
 }
@@ -371,6 +395,10 @@ mod tests {
         let file: Job = serde_json::from_str(r#"{"kind":"restore-file"}"#).unwrap();
         assert!(file.validate().is_ok());
         assert_eq!(file.steps().len(), 4);
+        let unsafe_restore: Job =
+            serde_json::from_str(r#"{"kind":"restore","snapshot":"b1b5c151","safety":false}"#)
+                .unwrap();
+        assert_eq!(unsafe_restore.steps()[0], "Stopping Buzz and the agents");
         assert_eq!(civil_date(20_422), "2025-11-30");
     }
 }

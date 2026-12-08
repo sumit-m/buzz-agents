@@ -9,11 +9,15 @@
 //!   GET  /server-admin/backups                          the backup section
 //!   POST /server-admin/backups/<id>/download            `{"url"}`, single use
 //!   GET  /server-admin/download/<token>                 the archive (tar)
-//!   POST /server-admin/backups/<id>/restore             starts the restore
+//!   POST /server-admin/backups/<id>/restore             starts the restore;
+//!                                                       `{"safety": false}`
+//!                                                       skips the snapshot
+//!                                                       of the current state
 //!   POST /server-admin/upload                           `{"size"}` → `{"url"}`,
 //!                                                       single use, an hour
 //!   PUT  /server-admin/upload/<token>                   the backup (tar)
 //!   POST /server-admin/restore-file                     restores the upload
+//!                                                       (`{"safety"}` too)
 //!   GET  /server-admin/job                              the job's progress
 
 use std::pin::Pin;
@@ -63,6 +67,22 @@ impl From<anyhow::Error> for Refused {
 
 fn refused(status: StatusCode, message: &str) -> Refused {
     Refused(status, message.to_string())
+}
+
+/// A restore's optional `{"safety": false}`: no snapshot of the current
+/// state first. No body, or no field, takes one.
+fn safety(body: &[u8]) -> Result<bool, Refused> {
+    #[derive(Deserialize)]
+    struct Options {
+        #[serde(default)]
+        safety: Option<bool>,
+    }
+    if body.is_empty() {
+        return Ok(true);
+    }
+    let Options { safety } = serde_json::from_slice(body)
+        .map_err(|e| Refused(StatusCode::BAD_REQUEST, format!("body: {e}")))?;
+    Ok(safety.unwrap_or(true))
 }
 
 /// The community's owner: the relay database's, through the collector;
@@ -264,7 +284,10 @@ pub async fn respond(
                     "No uploaded backup; upload it again",
                 ));
             }
-            start(Job::RestoreFile).await?;
+            start(Job::RestoreFile {
+                safety: safety(body)?,
+            })
+            .await?;
             Ok(Answer::Done)
         }
         (&Method::POST, ["backups", id, verb]) => {
@@ -281,6 +304,7 @@ pub async fn respond(
                 },
                 "restore" => Job::Restore {
                     snapshot: snapshot.id.clone(),
+                    safety: safety(body)?,
                 },
                 _ => return Err(refused(StatusCode::NOT_FOUND, "no such route")),
             };
