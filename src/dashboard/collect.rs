@@ -47,6 +47,8 @@ struct Cache {
     snapshots: Vec<Snapshot>,
     snapshots_seen: u64,
     snapshots_at: u64,
+    /// Agents' turns from their usage records, by event id.
+    turns: BTreeMap<String, super::usage::Turn>,
 }
 
 /// The admin user's server checkout and its `.env`.
@@ -147,6 +149,9 @@ pub async fn collect(config: &Config) -> Result<()> {
                 }
                 Err(e) => errors.entry(host.clone()).or_default().push(format!("{e:#}")),
             }
+            if let Err(e) = refresh_turns(config, &setup, host, &mut cache, at).await {
+                errors.entry(host.clone()).or_default().push(format!("usage: {e:#}"));
+            }
         }
     }
 
@@ -180,7 +185,7 @@ pub async fn collect(config: &Config) -> Result<()> {
         let mut community = Community {
             owner: figures["owner"].as_str().map(str::to_lowercase),
             cert_expiry: cache.certs.get(host_name(host)).copied(),
-            agents: agent_rows(config, host, &status, &figures),
+            agents: agent_rows(config, host, &status, &figures, &cache.turns, at),
             folders: folder_rows(config, host, &cache),
             repositories: figures["communityId"]
                 .as_str()
@@ -250,13 +255,76 @@ fn host_name(host: &str) -> &str {
     host.split(':').next().unwrap_or(host)
 }
 
+/// New usage records from this server's agents in `host`, decrypted with
+/// each agent's key; turns older than both windows are dropped.
+async fn refresh_turns(
+    config: &Config,
+    setup: &Setup,
+    host: &str,
+    cache: &mut Cache,
+    at: u64,
+) -> Result<()> {
+    use super::usage;
+    let keys: BTreeMap<String, nostr::SecretKey> = config
+        .agents
+        .iter()
+        .filter(|a| folders::community_of(config.relay_for(a)).ok().as_deref() == Some(host))
+        .filter_map(|a| {
+            let keys = nostr::Keys::parse(&config.read_secret(&a.key_name()).ok()?).ok()?;
+            Some((config.pubkey_of(a)?, keys.secret_key().clone()))
+        })
+        .collect();
+    let oldest = at.saturating_sub(2 * usage::WINDOW_SECS);
+    cache.turns.retain(|_, t| t.at >= oldest);
+    // An hour back from the newest kept, for records that arrive late.
+    let since = cache
+        .turns
+        .values()
+        .filter(|t| keys.contains_key(&t.agent))
+        .map(|t| t.at.saturating_sub(3600))
+        .max()
+        .map_or(oldest, |s| s.max(oldest));
+    let agents: Vec<String> = keys.keys().cloned().collect();
+    for record in setup.database.turn_records(host, &agents, since).await? {
+        if cache.turns.contains_key(&record.id) {
+            continue;
+        }
+        let Some(secret) = keys.get(&record.agent) else {
+            continue;
+        };
+        let turn = usage::decrypt(secret, &record.owner, &record.content)
+            .and_then(|payload| usage::parse(&record.agent, record.at, &payload));
+        // Kept even without counts, so it isn't read again.
+        let turn = turn.unwrap_or_else(|| usage::Turn {
+            agent: record.agent.clone(),
+            at: record.at,
+            ..Default::default()
+        });
+        cache.turns.insert(record.id, turn);
+    }
+    Ok(())
+}
+
 fn agent_rows(
     config: &Config,
     host: &str,
     status: &[units::AgentStatus],
     figures: &serde_json::Value,
+    turns: &BTreeMap<String, super::usage::Turn>,
+    at: u64,
 ) -> Vec<AgentRow> {
-    let turns: BTreeMap<String, (u64, u64, u64)> = figures["agentTurns"]
+    let media: BTreeMap<String, [u64; 4]> = figures["agentMedia"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row[0].as_str()?.to_string(),
+                [row[1].as_u64()?, row[2].as_u64()?, row[3].as_u64()?, row[4].as_u64()?],
+            ))
+        })
+        .collect();
+    let turn_counts: BTreeMap<String, (u64, u64, u64)> = figures["agentTurns"]
         .as_array()
         .into_iter()
         .flatten()
@@ -275,11 +343,21 @@ fn agent_rows(
         .map(|agent| {
             let pubkey = config.pubkey_of(agent);
             let unit = status.iter().find(|s| s.name == agent.name);
-            let (turns, before, failed) = pubkey
+            let (turns_now, before, failed) = pubkey
                 .as_ref()
-                .and_then(|p| turns.get(p))
+                .and_then(|p| turn_counts.get(p))
                 .copied()
                 .unwrap_or_default();
+            let (mut usage, mut usage_before) = pubkey
+                .as_ref()
+                .map(|p| super::usage::windows(turns.values(), p, agent.model.as_deref(), at))
+                .unwrap_or_default();
+            if let Some([images, videos, images_before, videos_before]) =
+                pubkey.as_ref().and_then(|p| media.get(p))
+            {
+                (usage.images, usage.videos) = (*images, *videos);
+                (usage_before.images, usage_before.videos) = (*images_before, *videos_before);
+            }
             AgentRow {
                 name: agent.name.clone(),
                 harness: agent.harness.name().to_string(),
@@ -288,9 +366,11 @@ fn agent_rows(
                 restarts: unit.map_or(0, |s| s.restarts),
                 memory: unit.and_then(|s| s.memory.current),
                 pubkey,
-                turns,
+                turns: turns_now,
                 turns_before: before,
                 failed,
+                usage,
+                usage_before,
             }
         })
         .collect()

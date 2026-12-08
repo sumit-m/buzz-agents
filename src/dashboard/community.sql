@@ -37,6 +37,13 @@ failed as (
   select pubkey, created_at from msgs
   where agent and content like '⚠️ I couldn''t process the last request%'
 ),
+-- Images and videos agents posted: each imeta tag's media type.
+media as (
+  select m.pubkey, m.created_at, substr(t.v, 3) as mime
+  from msgs m, jsonb_array_elements(m.tags) im,
+       lateral (select v from jsonb_array_elements_text(im) v where v like 'm %' limit 1) t
+  where m.agent and im ->> 0 = 'imeta'
+),
 -- A person's message naming an agent, and the agent's first message after
 -- it in the same channel, within an hour.
 mentions as (
@@ -130,6 +137,12 @@ select json_build_object(
       (select count(*) from turns t where t.pubkey = a.pubkey and t.created_at < now() - interval '30 days'),
       (select count(*) from failed f where f.pubkey = a.pubkey and f.created_at >= now() - interval '30 days')))
       from agents a left join people_names n on n.pubkey = a.pubkey),
+  'agentMedia', (select json_agg(json_build_array(encode(a.pubkey, 'hex'),
+      (select count(*) from media x where x.pubkey = a.pubkey and x.mime like 'image/%' and x.created_at >= now() - interval '30 days'),
+      (select count(*) from media x where x.pubkey = a.pubkey and x.mime like 'video/%' and x.created_at >= now() - interval '30 days'),
+      (select count(*) from media x where x.pubkey = a.pubkey and x.mime like 'image/%' and x.created_at < now() - interval '30 days'),
+      (select count(*) from media x where x.pubkey = a.pubkey and x.mime like 'video/%' and x.created_at < now() - interval '30 days')))
+      from agents a),
   'mediaByChannel', (select json_agg(json_build_array(t.channel_id, ch.name, t.bytes)) from (
       select channel_id, sum(size) as bytes from (
         select distinct m.channel_id, x.value as sha, s.value::bigint as size

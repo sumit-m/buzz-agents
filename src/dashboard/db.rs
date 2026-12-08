@@ -80,6 +80,52 @@ impl Database {
             .collect())
     }
 
+    /// buzz-acp's turn records (kind 44200) from `agents` (hex keys) in
+    /// `host` since `since` (Unix seconds): (event id, agent, created at,
+    /// owner from the p tag, encrypted content).
+    pub async fn turn_records(
+        &self,
+        host: &str,
+        agents: &[String],
+        since: u64,
+    ) -> Result<Vec<TurnRecord>> {
+        const SQL: &str = "select encode(e.id, 'hex'), encode(e.pubkey, 'hex'),
+              extract(epoch from e.created_at)::bigint,
+              coalesce((select t ->> 1 from jsonb_array_elements(e.tags) t where t ->> 0 = 'p' limit 1), ''),
+              e.content
+            from events e join communities c on c.id = e.community_id
+            where lower(c.host) = lower(:'host') and c.deleted_at is null
+              and e.kind = 44200 and e.deleted_at is null
+              and encode(e.pubkey, 'hex') = any(string_to_array(:'agents', ','))
+              and e.created_at >= to_timestamp(:'since'::bigint);";
+        if agents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (agents, since) = (agents.join(","), since.to_string());
+        let vars = [("host", host), ("agents", agents.as_str()), ("since", since.as_str())];
+        let text = match self.psql(ROLE, &vars, SQL).await {
+            Ok(text) => text,
+            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
+                self.ensure_role().await?;
+                self.psql(ROLE, &vars, SQL).await?
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let mut f = line.splitn(5, '|');
+                Some(TurnRecord {
+                    id: f.next()?.to_string(),
+                    agent: f.next()?.to_string(),
+                    at: f.next()?.parse().ok()?,
+                    owner: f.next()?.to_string(),
+                    content: f.next()?.to_string(),
+                })
+            })
+            .collect())
+    }
+
     /// One community's figures, or None when the relay doesn't serve `host`.
     /// `agents` and `bots` are this server's keys there (hex), which aren't
     /// people.
@@ -102,4 +148,13 @@ impl Database {
         let line = text.lines().last().unwrap_or_default();
         serde_json::from_str(line).context("the dashboard query's JSON")
     }
+}
+
+/// A kind 44200 record as stored, still encrypted.
+pub struct TurnRecord {
+    pub id: String,
+    pub agent: String,
+    pub at: u64,
+    pub owner: String,
+    pub content: String,
 }

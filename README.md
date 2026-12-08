@@ -59,7 +59,10 @@ host. An agent that should reach more runs outside Buzz.
   `buzz-admin-collect.timer`, runs `buzz-agents collect` every minute into
   `/run/buzz-admin/stats.json` (the machine, the relay database through a
   read-only role `buzz_dashboard`, disk use, backups), and the API
-  answers `/server-admin/` from it. The community's owner is the relay
+  answers `/server-admin/` from it. Agents' tokens and cost come from
+  buzz-acp's turn records (kind 44200), which the collector decrypts with
+  each agent's key; harnesses without a cost keep their tokens by model for
+  the dashboard to price at list prices. The community's owner is the relay
   database's (`relay_members` role `owner`), for these routes and the
   agents' alike; agents.toml's `owner` counts only while the collector has
   nothing fresh. Downloads and restores run as root in

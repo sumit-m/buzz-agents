@@ -11,6 +11,7 @@ pub mod folder_access;
 pub mod jobs;
 pub mod server;
 pub mod storage;
+pub mod usage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,11 @@ pub struct AgentRow {
     pub turns: u64,
     pub turns_before: u64,
     pub failed: u64,
+    /// Tokens, cost and media in the last 30 days, and the 30 before.
+    #[serde(default)]
+    pub usage: usage::Usage,
+    #[serde(default)]
+    pub usage_before: usage::Usage,
 }
 
 pub fn read_stats() -> Option<Stats> {

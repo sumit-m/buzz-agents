@@ -65,6 +65,8 @@ cargo_build() {
 }
 
 cargo_build "$here"
+api=0   # the API (Server agents, Dashboard) runs buzz-agents too
+cmp -s "$here/target/release/buzz-agents" "$OPT/bin/buzz-agents" 2>/dev/null || api=1
 put "$here/target/release/buzz-agents" "$OPT/bin/buzz-agents" all
 
 if [[ $build == 1 ]]; then
@@ -80,6 +82,10 @@ if ! cmp -s "$here/scripts/buzz-harness" "$OPT/bin/buzz-harness" 2>/dev/null; th
   install -m 755 "$here/scripts/buzz-harness" "$OPT/bin/buzz-harness.new"
   mv -f "$OPT/bin/buzz-harness.new" "$OPT/bin/buzz-harness"
   echo "updated $OPT/bin/buzz-harness"
+fi
+
+if [[ $api == 1 && $restart == 1 ]]; then
+  systemctl try-restart buzz-agents-api.service && echo "restarted the API"
 fi
 
 if [[ $all == 1 ]]; then
