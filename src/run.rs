@@ -134,6 +134,11 @@ fn command(
     if let Some(tag) = config.attestation_of(agent) {
         command.env("BUZZ_AUTH_TAG", tag);
     }
+    // Codex's sandbox may write Folders (their ACLs still decide which);
+    // buzz-harness pre-creates the metadata dirs it protects at the root.
+    if agent.harness == crate::config::Harness::Codex {
+        command.env("BUZZ_ACP_ADDITIONAL_DIRECTORIES", crate::folders::root());
+    }
     if let Some(mode) = agent.permission_mode() {
         command.env("BUZZ_ACP_PERMISSION_MODE", mode);
     }

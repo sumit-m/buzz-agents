@@ -35,6 +35,16 @@ CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.13.0}"
 # own pin with npm overrides.
 CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.336}"
 harnesses=(claude codex grok opencode mage imagine gpt-image)
+folders_root=/srv/buzz-folders
+# Codex agents may write Folders from inside Codex's sandbox (buzz-agents
+# passes the Folders root as a writable root; Folder ACLs still decide).
+# Under a writable root the sandbox protects these names and, when one is
+# missing, mkdirs a mount point for it, which fails in the root agents can't
+# write; empty ones made here are mounted over instead. The list is Codex's
+# PROTECTED_METADATA_PATH_NAMES (codex-rs/protocol/src/permissions.rs) as of
+# Codex 0.172.0 (codex-acp 2.13.0): recheck it whenever a newer Codex is
+# installed. A missing name sends every Folder write to Codex's reviewer.
+codex_protected=(.git .agents .codex .aws)
 
 src="${SRC:-$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/src}"
 MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
@@ -145,6 +155,12 @@ install_codex() {
   # Its login lasts 10 days and refreshes once; a daily timer keeps it fresh
   # for every agent (buzz-agents refresh-logins).
   "$agents" refresh-logins --timer on >/dev/null
+  if [[ -d "$folders_root" ]]; then
+    local name
+    for name in "${codex_protected[@]}"; do
+      install -d -o buzz-files -g buzz-folders -m 2750 "$folders_root/$name"
+    done
+  fi
   ((fresh)) && changed codex
   return 0
 }
@@ -270,7 +286,7 @@ sign_in() {
 }
 
 uninstall() {
-  local id="$1" names
+  local id="$1" names name
   known "$id"
   names="$(agents_of "$id")"
   [[ -z "$names" ]] || die "agents use $id: $names; delete them in the web app first"
@@ -280,6 +296,9 @@ uninstall() {
     codex)
       "$agents" refresh-logins --timer off >/dev/null
       rm -rf "${opt:?}/codex"
+      for name in "${codex_protected[@]}"; do
+        rmdir "$folders_root/$name" 2>/dev/null || true
+      done
       ;;
     mage) rm -f "$opt/bin/mage-agent" ;;
     imagine) rm -f "$opt/bin/imagine-agent" ;;
