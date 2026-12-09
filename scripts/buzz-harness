@@ -15,9 +15,11 @@
 #   buzz-harness node               Node (the Claude adapter, Playwright and
 #                                   the web app's file server use it)
 #
-# Harnesses: claude, codex, grok, opencode, mage, imagine. mage and imagine come
-# from a release or checkout of mage-agent / grok-imagine-agent:
-#   MAGE_AGENT_SRC, MAGE_CLI_SRC, IMAGINE_AGENT_SRC, IMAGINE_CLI_SRC
+# Harnesses: claude, codex, grok, opencode, mage, imagine, gpt-image. mage,
+# imagine and gpt-image come from a release or checkout of mage-agent /
+# grok-imagine-agent / gpt-image-agent:
+#   MAGE_AGENT_SRC, MAGE_CLI_SRC, IMAGINE_AGENT_SRC, IMAGINE_CLI_SRC,
+#   GPT_IMAGE_AGENT_SRC, GPT_IMAGE_CLI_SRC
 #   (default: ~/src of the user running sudo, as scripts/install.sh).
 set -euo pipefail
 
@@ -32,13 +34,15 @@ CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.13.0}"
 # Claude Code itself (the SDK's platform binary), raised past the adapter's
 # own pin with npm overrides.
 CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.336}"
-harnesses=(claude codex grok opencode mage imagine)
+harnesses=(claude codex grok opencode mage imagine gpt-image)
 
 src="${SRC:-$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/src}"
 MAGE_AGENT_SRC="${MAGE_AGENT_SRC:-$src/mage-agent}"
 MAGE_CLI_SRC="${MAGE_CLI_SRC:-$([[ -d "$MAGE_AGENT_SRC/mage-cli" ]] && echo "$MAGE_AGENT_SRC/mage-cli" || echo "$src/mage-cli")}"
 IMAGINE_AGENT_SRC="${IMAGINE_AGENT_SRC:-$src/grok-imagine-agent}"
 IMAGINE_CLI_SRC="${IMAGINE_CLI_SRC:-$([[ -d "$IMAGINE_AGENT_SRC/grok-imagine-cli" ]] && echo "$IMAGINE_AGENT_SRC/grok-imagine-cli" || echo "$src/grok-imagine-cli")}"
+GPT_IMAGE_AGENT_SRC="${GPT_IMAGE_AGENT_SRC:-$src/gpt-image-agent}"
+GPT_IMAGE_CLI_SRC="${GPT_IMAGE_CLI_SRC:-$([[ -d "$GPT_IMAGE_AGENT_SRC/gpt-image-cli" ]] && echo "$GPT_IMAGE_AGENT_SRC/gpt-image-cli" || echo "$src/gpt-image-cli")}"
 
 log() { echo "buzz-harness: $*"; }
 die() { echo "buzz-harness: $*" >&2; exit 1; }
@@ -164,7 +168,7 @@ install_opencode() {
 }
 
 # install_media <harness> <agent binary> <agent src> <cli src> <cli name>:
-# mage and imagine, from a release or checkout: the agent binary in
+# mage, imagine and gpt-image, from a release or checkout: the agent binary in
 # /opt/buzz-agents/bin, its CLI in the store beside the files it rewrites.
 install_media() {
   local id="$1" bin="$2" from="$3" cli="$4" name="$5" home fresh=0
@@ -183,6 +187,7 @@ install_media() {
 }
 install_mage() { install_media mage mage-agent "$MAGE_AGENT_SRC" "$MAGE_CLI_SRC" mage; }
 install_imagine() { install_media imagine imagine-agent "$IMAGINE_AGENT_SRC" "$IMAGINE_CLI_SRC" imagine; }
+install_gpt-image() { install_media gpt-image gpt-image-agent "$GPT_IMAGE_AGENT_SRC" "$GPT_IMAGE_CLI_SRC" gpt-image; }
 
 add_harness() {
   known "$1"
@@ -253,6 +258,8 @@ sign_in() {
       printf '%s' "$token" | as_store mage 'cd mage && ./mage login --refresh-token "$(cat)"'
       ;;
     imagine) as_store imagine 'cd imagine && ./imagine login --no-browser --manual-paste' ;;
+    # Its own ChatGPT sign-in (a device code), apart from Codex's.
+    gpt-image) as_store gpt-image 'cd gpt-image && ./gpt-image login' ;;
   esac
   [[ "$(state "$id")" == ready ]] || die "$id: the sign-in didn't finish"
   store "$id" >/dev/null
@@ -276,6 +283,7 @@ uninstall() {
       ;;
     mage) rm -f "$opt/bin/mage-agent" ;;
     imagine) rm -f "$opt/bin/imagine-agent" ;;
+    gpt-image) rm -f "$opt/bin/gpt-image-agent" ;;
   esac
   if id "buzz-signin-$id" >/dev/null 2>&1; then
     local home

@@ -11,9 +11,10 @@
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released)
 #   buzz-server sign-in <harness>  installs a harness and signs it in
-#                             (claude, codex, grok, opencode, mage, imagine); the
-#                             models in the harness can be picked for new
-#                             agents from the web app (Agents > New agent).
+#                             (claude, codex, grok, opencode, mage, imagine,
+#                             gpt-image); the models in the harness can be
+#                             picked for new agents from the web app (Agents >
+#                             New agent).
 #                             Sign-in after login expires: every agent of
 #                             harness gets the new credentials
 #   buzz-server status        setup's state, what to save and each harness's
@@ -74,20 +75,21 @@ operator_key="$HOME/.config/buzz-server/operator.key"
 status_key=/etc/buzz-agents/secrets/status.key
 homes=/var/lib/buzz-agents
 agents_bin=/opt/buzz-agents/bin/buzz-agents
-# repository → release asset; mage-agent and grok-imagine-agent only once
-# their harness is installed.
+# repository → release asset; mage-agent, grok-imagine-agent and
+# gpt-image-agent only once their harness is installed.
 declare -A assets=(
   [buzz]=buzz-linux-x86_64.tar.gz
   [buzz-web]=buzz-web-linux.tar.gz
   [buzz-agents]=buzz-agents-linux-x86_64.tar.gz
   [mage-agent]=mage-agent-linux-x86_64.tar.gz
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
+  [gpt-image-agent]=gpt-image-agent-linux-x86_64.tar.gz
 )
 # The server's own; a harness's release carries its CLI (mage-cli,
-# grok-imagine-cli).
+# grok-imagine-cli, gpt-image-cli).
 required=(buzz buzz-web buzz-agents)
-declare -A harness_repo=([mage]=mage-agent [imagine]=grok-imagine-agent)
-harness_names=(claude codex grok opencode mage imagine)
+declare -A harness_repo=([mage]=mage-agent [imagine]=grok-imagine-agent [gpt-image]=gpt-image-agent)
+harness_names=(claude codex grok opencode mage imagine gpt-image)
 harness_bin=/opt/buzz-agents/bin/buzz-harness
 
 # The encrypted data volume: a sparse file with LUKS2 and ext4, whose
@@ -682,8 +684,8 @@ update() {
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
   install_agents
   [[ "$changed" == *" buzz-agents "* ]] && units_current
-  # The installed harnesses: theirs to their latest (mage and imagine from
-  # the releases fetched above).
+  # The installed harnesses: theirs to their latest (mage, imagine and
+  # gpt-image from the releases fetched above).
   harness update
   if [[ "$changed" == *" buzz-web "* ]]; then
     (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
@@ -722,14 +724,14 @@ install_agents() {
 
 harness_known() { [[ " ${harness_names[*]} " == *" $1 "* ]]; }
 
-# A harness's release (mage, imagine) into ~/src, for buzz-harness.
+# A harness's release (mage, imagine, gpt-image) into ~/src, for buzz-harness.
 harness_fetch() {
   local repo="${harness_repo[$1]:-}"
   [[ -n "$repo" ]] || return 0
   fetch "$repo" >/dev/null
 }
 
-# buzz-harness as root, finding mage's and imagine's releases in ~/src.
+# buzz-harness as root, finding the media agents' releases in ~/src.
 harness() {
   sudo SRC="$src" "$harness_bin" "$@"
 }
@@ -1441,7 +1443,7 @@ case "${1:-}" in
   wipe) wipe ;;
   community) shift; community "$@" ;;
   install | uninstall) utility "$1" "${2:-}" ;;
-  # restore.sh: the releases (mage, imagine) a restored agents.toml needs.
+  # restore.sh: the releases (mage, imagine, gpt-image) a restored agents.toml needs.
   harness-releases) shift; for id in "$@"; do harness_fetch "$id"; done ;;
   help | -h | --help) usage ;;
   *) usage >&2; exit 1 ;;

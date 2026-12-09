@@ -53,6 +53,8 @@ pub enum Harness {
     Opencode,
     Mage,
     Imagine,
+    #[serde(rename = "gpt-image")]
+    GptImage,
     Custom,
 }
 
@@ -95,6 +97,7 @@ impl Harness {
             Harness::Opencode => "opencode",
             Harness::Mage => "mage",
             Harness::Imagine => "imagine",
+            Harness::GptImage => "gpt-image",
             Harness::Custom => "custom",
         }
     }

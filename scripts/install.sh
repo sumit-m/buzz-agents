@@ -3,8 +3,8 @@
 # git-credential-nostr, buzz-harness), then restarts the agents whose
 # binaries changed. Run it again to update. No sudo: it runs as a member of
 # buzz-agents-admin, after `sudo buzz-agents install` set up the users and
-# folders (see README). The harnesses agents run on (Claude, Grok, OpenCode,
-# mage, imagine) come from `sudo buzz-harness install|sign-in|update`.
+# folders (see README). The harnesses agents run on (Claude, Codex, Grok, OpenCode,
+# mage, imagine, gpt-image) come from `sudo buzz-harness install|sign-in|update`.
 #
 #   scripts/install.sh [--no-build] [--no-restart]
 #

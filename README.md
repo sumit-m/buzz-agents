@@ -1,7 +1,7 @@
 # buzz-agents
 
 Runs Buzz agents on a Linux server: one `buzz-acp` per configured agent
-(Claude Code, Grok, OpenCode, mage-agent, imagine-agent, Codex or any ACP
+(Claude Code, Grok, OpenCode, mage-agent, imagine-agent, gpt-image-agent, Codex or any ACP
 command), each its own systemd unit, `buzz-agent@<name>`. The owner creates,
 edits, disables and deletes them in the web app; harnesses are installed and
 signed in once each from the shell (`buzz-harness`).
@@ -20,14 +20,14 @@ host. An agent that should reach more runs outside Buzz.
 - **Keys** live in `/etc/buzz-agents/secrets`, which agents can't read; each
   unit gets only its own as a systemd credential.
 - **Harnesses** (presets, `src/harnesses.rs`): claude, codex, grok, opencode, mage,
-  imagine. Each is signed in once, as a keyless user of its own,
+  imagine, gpt-image. Each is signed in once, as a keyless user of its own,
   `buzz-signin-<harness>` (its sign-in store), and every agent of it gets
   that login: before each start, `buzz-agents hand-over` (root) copies a
   fixed token (Claude's) into the agent's home; a login the harness
   refreshes (Grok's, OpenCode's) only when the store's is newer, after a new
   sign-in, so each agent otherwise keeps its own refreshed copy. Grok and
   OpenCode run from the store's CLI with their state in the agent's own
-  home (they keep it private per Unix user). mage's and imagine's folders,
+  home (they keep it private per Unix user). mage's, imagine's and gpt-image's folders,
   CLI included, are bound into the home from the store (`BindPaths`),
   shared through the store's group. `buzz-harness install|sign-in|update|uninstall
   <harness>` (root) manages them; uninstall is refused while an agent uses
@@ -78,7 +78,7 @@ host. An agent that should reach more runs outside Buzz.
 
 | Path | Owner, mode | Holds |
 |---|---|---|
-| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `git-credential-nostr`, `buzz-harness`; `mage-agent`, `imagine-agent` once installed |
+| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `git-credential-nostr`, `buzz-harness`; `mage-agent`, `imagine-agent`, `gpt-image-agent` once installed |
 | `/opt/buzz-agents/node`, `/opt/buzz-agents/claude` | root | Node, and one copy of the Claude adapter with Claude Code (`buzz-harness install claude`) |
 | `/etc/buzz-agents/agents.toml` | root:admins `664` | the config (no secrets) |
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
@@ -90,7 +90,7 @@ host. An agent that should reach more runs outside Buzz.
 | `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`), the job the API asked for (`job.json`), and the task's request and answer (`task.json`, `task-result.json`) |
 | `/var/cache/buzz-admin/` | root `0700` | the collector's own state (CPU samples, slower figures) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state and skills; temporary, never backed up |
-| `/var/lib/buzz-agents/buzz-signin-<harness>/` | its sign-in user and group `2771` | a harness's login and its CLI (`.grok/`, `.opencode/`, `mage/`, `imagine/`); backups keep only the login files (`buzz-agents harness logins <harness>`) |
+| `/var/lib/buzz-agents/buzz-signin-<harness>/` | its sign-in user and group `2771` | a harness's login and its CLI (`.grok/`, `.opencode/`, `mage/`, `imagine/`, `gpt-image/`); backups keep only the login files (`buzz-agents harness logins <harness>`) |
 
 Agents' files are group-readable and writable (`UMask=0007`), so admins can
 look at and clean up what agents leave; other agents can't.
@@ -126,15 +126,16 @@ look at and clean up what agents leave; other agents can't.
 3. Install and sign in the harnesses wanted, as root:
 
    ```sh
-   sudo buzz-harness sign-in claude    # or codex, grok, opencode, mage, imagine
+   sudo buzz-harness sign-in claude    # or codex, grok, opencode, mage, imagine, gpt-image
    ```
 
    claude downloads Node from nodejs.org (checked against its checksums) and
    `@agentclientprotocol/claude-agent-acp` 0.94.0 with its Claude Code raised
    to 2.1.336 by npm `overrides`, then
    asks for a token from `claude setup-token`. grok and OpenCode run their
-   own installers as the sign-in user, then their login. mage and imagine
-   come from a mage-agent / grok-imagine-agent release or checkout
+   own installers as the sign-in user, then their login. mage, imagine and
+   gpt-image come from a mage-agent / grok-imagine-agent / gpt-image-agent
+   release or checkout
    (`MAGE_AGENT_SRC`, … in the script's header). Signing in again replaces
    the login for every agent of the harness.
 4. Create agents in the web app: Agents → New agent → Server agent.

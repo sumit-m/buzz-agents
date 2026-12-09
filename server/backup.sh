@@ -126,7 +126,7 @@ for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list"; do
   mounts+=(-v "$dir:$dir:ro")
   paths+=("$dir")
 done
-for id in claude grok opencode mage imagine; do
+for id in claude codex grok opencode mage imagine gpt-image; do
   while IFS= read -r login; do
     [[ -e "$login" ]] || continue
     mounts+=(-v "$login:$login:ro")

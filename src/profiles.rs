@@ -34,6 +34,7 @@ fn default_about(agent: &Agent) -> String {
         Harness::Opencode => "OpenCode",
         Harness::Mage => "mage image generation",
         Harness::Imagine => "Grok Imagine images and videos",
+        Harness::GptImage => "OpenAI images (gpt-image)",
         Harness::Custom => "An agent",
     };
     match &agent.model {

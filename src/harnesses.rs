@@ -4,9 +4,10 @@
 //! agent of it gets that login at each start (`hand-over`): a fixed token is
 //! copied in every time; a login the harness refreshes is copied in when the
 //! store's is newer (a new sign-in), else the agent keeps its own, refreshed
-//! copy; folders our own CLIs rewrite (mage, imagine) are bound in from the
-//! store. Grok and OpenCode keep private state per Unix user (0600 logins, a
-//! 0700 background service folder), so they can't share one folder.
+//! copy; folders our own CLIs rewrite (mage, imagine, gpt-image) are bound
+//! in from the store. Grok and OpenCode keep private state per Unix user
+//! (0600 logins, a 0700 background service folder), so they can't share one
+//! folder.
 //! `buzz-harness` (scripts/) installs, signs in and removes them.
 
 use std::path::{Path, PathBuf};
@@ -153,6 +154,26 @@ pub const PRESETS: &[Preset] = &[
         shared: &["imagine"],
         requires: &["imagine/config.ini"],
         installed: "~/imagine/imagine",
+        memory_max: "512M",
+        models: false,
+        mode: None,
+        effort: None,
+        overrides: &[],
+    },
+    Preset {
+        id: "gpt-image",
+        title: "GPT Image",
+        harness: Harness::GptImage,
+        command: "gpt-image-agent",
+        env: &[
+            ("GPT_IMAGE_CLI", "~/gpt-image/gpt-image"),
+            ("BUZZ_CLI", "/opt/buzz-agents/bin/buzz"),
+        ],
+        copy: &[],
+        files: &[],
+        shared: &["gpt-image"],
+        requires: &["gpt-image/config.ini"],
+        installed: "~/gpt-image/gpt-image",
         memory_max: "512M",
         models: false,
         mode: None,

@@ -204,7 +204,7 @@ fi
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
-# mage and imagine come as releases that only buzz-server fetches; a new
+# mage, imagine and gpt-image come as releases that only buzz-server fetches; a new
 # server has none of those its restored agents need yet.
 if command -v buzz-server >/dev/null; then
   mapfile -t used < <(as_root "$restic_image" cat /restored/etc/buzz-agents/agents.toml 2>/dev/null |
