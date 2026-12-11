@@ -1,13 +1,13 @@
 # Builds the Linux x86_64 release a Buzz server installs (server/vps: it
 # takes the latest release): the repository's files in their own layout,
 # with target/release/buzz-agents. Every push to the default branch builds
-# one, and so does a server-<date> tag (server/release.sh tags every repo).
+# one, and so does a agents-<date> tag (server/release.sh tags every repo).
 name: Release
 
 on:
   push:
     branches: [main]
-    tags: ["server-*"]
+    tags: ["agents-*"]
 
 permissions:
   contents: write
@@ -48,8 +48,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # A branch push is tagged here; a pushed server-* tag is used as it is.
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag="server-$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"; fi
+          # A branch push is tagged here; a pushed agents-* tag is used as it is.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="$GITHUB_REF_NAME"; else tag="agents-$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"; fi
           gh release create "$tag" ../buzz-agents-linux-x86_64.tar.gz ../SHA256SUMS ../first-boot.sh --target "$GITHUB_SHA" --title "$tag" --notes "Linux x86_64 build of $GITHUB_SHA, with sumit-m/buzz main."
           # The newest 10 releases stay.
           gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[10:][] | .tagName' |

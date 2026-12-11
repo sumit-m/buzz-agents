@@ -159,8 +159,10 @@ per scrape).
 
 **Releases:** each repository's release workflow builds Linux x86_64 on
 every push to its default branch (a newer push cancels an older build; the
-newest 10 releases stay), and on a `server-*` tag (`server/release.sh
-[repo...]` tags the head of each one, to rebuild without a change).
+newest 10 releases stay), and on a tag with its prefix (`relay-*` for buzz,
+`web-*`, `agents-*`, `mage-*`, `imagine-*`, `gpt-image-*`, `<harness>-cli-*`;
+`server/release.sh [repo...]` tags the head of each one, to rebuild without
+a change). Releases before the rename are `server-*`.
 **Updates:** push, then run `buzz-server update` on the server. It waits
 while any repository's latest commit is still building (up to 45 minutes,
 then it stops with nothing changed and names the build to look at;
