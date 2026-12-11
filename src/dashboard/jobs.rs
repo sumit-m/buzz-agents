@@ -189,6 +189,10 @@ pub async fn run() -> Result<()> {
     if matches!(job, Job::Restore { .. } | Job::RestoreFile { .. }) {
         let _ = std::fs::remove_file(super::path(super::FOLDER_GRANTS));
     }
+    // Releases published while it ran show at once, not at the next check.
+    if job == Job::Update {
+        let _ = std::fs::write(super::path(super::packages::CHECK_LATEST), b"");
+    }
     let _ = Command::new("systemctl")
         .args(["start", "--no-block", super::COLLECT_UNIT, super::FOLDER_ACCESS_UNIT])
         .status()

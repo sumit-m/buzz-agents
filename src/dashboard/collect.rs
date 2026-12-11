@@ -176,9 +176,11 @@ pub async fn collect(config: &Config) -> Result<()> {
         };
     }
 
+    let asked = super::path(packages::CHECK_LATEST);
     if Path::new(packages::RELEASES).is_dir()
-        && at.saturating_sub(cache.latest_at) >= packages::LATEST_SECS
+        && (asked.exists() || at.saturating_sub(cache.latest_at) >= packages::LATEST_SECS)
     {
+        let _ = std::fs::remove_file(&asked);
         let latest = packages::latest().await;
         if !latest.is_empty() {
             cache.latest = latest;
