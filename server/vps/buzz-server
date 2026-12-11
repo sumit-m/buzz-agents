@@ -10,7 +10,9 @@
 #   buzz-server update [--now]  each repository's latest release, restarting
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released); the
-#                             vendor harnesses only by buzz-harness update
+#                             vendor harnesses only by update-harness
+#   buzz-server update-harness <harness>  one harness to its latest, after
+#                             testing it; its agents restart
 #   buzz-server sign-in <harness>  installs a harness and signs it in
 #                             (claude, codex, grok, opencode, mage, imagine,
 #                             gpt-image); the models in the harness can be
@@ -697,7 +699,7 @@ update() {
   # Our media agents from the releases fetched above (skipped where not
   # installed). Claude, Codex, Grok and OpenCode stay as they are: a new
   # version may break buzz-acp, so they move only by hand after testing
-  # (sudo buzz-harness update <harness>).
+  # (buzz-server update-harness <harness>).
   harness update "${!harness_repo[@]}"
   if [[ "$changed" == *" buzz-web "* ]]; then
     (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
@@ -759,6 +761,17 @@ sign_in() {
   harness_fetch "$id"
   harness sign-in "$id"
   echo "Add $id agents in the web app: Agents > New agent > Server agent."
+}
+
+# One harness to its latest, by hand after testing it: `update` leaves
+# Claude, Codex, Grok and OpenCode as they are. Its agents restart.
+update_harness() {
+  local id="${1:-}"
+  require_unlocked
+  harness_known "$id" || die "usage: buzz-server update-harness <${harness_names[*]// /|}>"
+  harness_fetch "$id"
+  harness update "$id"
+  log "$id updated"
 }
 
 # The server's communities: BUZZ_DOMAINS in the server .env, the home one
@@ -1446,6 +1459,7 @@ case "${1:-}" in
     update
     ;;
   sign-in) sign_in "${2:-}" ;;
+  update-harness) update_harness "${2:-}" ;;
   status) status ;;
   unlock) unlock ;;
   saved) saved ;;
