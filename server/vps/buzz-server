@@ -135,6 +135,18 @@ mark() { sudo install -d "$state" && echo "$1" | sudo tee "$state/step" >/dev/nu
 
 [[ $EUID -ne 0 ]] || die "run as the admin user, not root"
 
+# One command that changes the server at a time: from SSH, the dashboard's
+# Update, a restore or the nightly backup (backup.sh and restore.sh take the
+# same lock unless a command holding it started them). Held across the
+# re-exec into a newly fetched buzz-server.
+lock_file=/run/lock/buzz-server.lock
+hold_lock() {
+  [[ -z "${BUZZ_SERVER_LOCKED:-}" ]] || return 0
+  exec 9>>"$lock_file"
+  flock -n 9 || die "another buzz-server command, a restore or a backup is running; try again once it finishes"
+  export BUZZ_SERVER_LOCKED=1
+}
+
 load_setup() {
   [[ -r "$setup_env" ]] || die "no $setup_env (BUZZ_DOMAIN=, OWNER_NPUB=)"
   # shellcheck disable=SC1090
@@ -1435,6 +1447,12 @@ utility() {
 }
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+
+case "${1:-}" in
+  setup | update | sign-in | unlock | saved | backup-disk | reboot | grow | wipe | community | install | uninstall)
+    hold_lock
+    ;;
+esac
 
 case "${1:-}" in
   setup) setup ;;

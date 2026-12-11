@@ -15,6 +15,7 @@ use tracing::warn;
 
 use super::backups::{self, Backups, Paths, Snapshot};
 use super::db::Database;
+use super::packages;
 use super::server::{self, now, read_json, write_json, CpuSample};
 use super::storage::{self, Storage};
 use super::{AgentRow, Community, Stats, CACHE, STATS};
@@ -49,6 +50,9 @@ struct Cache {
     snapshots_at: u64,
     /// Agents' turns from their usage records, by event id.
     turns: BTreeMap<String, super::usage::Turn>,
+    /// Each repository's latest release tag, and when GitHub was asked.
+    latest: BTreeMap<String, String>,
+    latest_at: u64,
 }
 
 /// The admin user's server checkout and its `.env`.
@@ -171,6 +175,20 @@ pub async fn collect(config: &Config) -> Result<()> {
             other: used.saturating_sub(buzz),
         };
     }
+
+    if Path::new(packages::RELEASES).is_dir()
+        && at.saturating_sub(cache.latest_at) >= packages::LATEST_SECS
+    {
+        let latest = packages::latest().await;
+        if !latest.is_empty() {
+            cache.latest = latest;
+        }
+        cache.latest_at = at;
+    }
+    stats.packages = packages::read_installed(
+        &cache.latest,
+        (cache.latest_at > 0).then_some(cache.latest_at),
+    );
 
     stats.backups = read_backups(&setup.paths, &mut cache, at).await;
     super::jobs::settle_dead_job().await;

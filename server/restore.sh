@@ -36,6 +36,13 @@
 # One backup or restore runs at a time; another waits up to an hour. A
 # restore that finishes is recorded in BACKUP_DIR/last-restore.
 set -euo pipefail
+# buzz-server's lock (see there): a restore doesn't run beside an update or
+# a backup, unless the buzz-server command holding it ran this.
+if [[ -z "${BUZZ_SERVER_LOCKED:-}" ]]; then
+  exec 9>>/run/lock/buzz-server.lock
+  flock -n 9 || { echo "restore: a buzz-server command or a backup is running; try again once it finishes" >&2; exit 1; }
+  export BUZZ_SERVER_LOCKED=1
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=restic.sh
 . "$here/restic.sh"

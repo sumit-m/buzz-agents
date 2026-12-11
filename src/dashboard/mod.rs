@@ -9,6 +9,7 @@ pub mod collect;
 pub mod db;
 pub mod folder_access;
 pub mod jobs;
+pub mod packages;
 pub mod server;
 pub mod storage;
 pub mod usage;
@@ -49,6 +50,9 @@ pub struct Stats {
     pub storage: storage::Storage,
     pub backups: backups::Backups,
     pub communities: BTreeMap<String, Community>,
+    /// None on a server set up without buzz-server.
+    #[serde(default)]
+    pub packages: Option<packages::Packages>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

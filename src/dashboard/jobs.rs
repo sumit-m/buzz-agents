@@ -9,6 +9,9 @@
 //!   agents that ran started again.
 //! - restore-file: the same from a backup the owner uploaded (`UPLOAD`,
 //!   `restore.sh --file`), deleted afterwards whatever happened.
+//! - update: `buzz-server update --now` as the admin user; it restarts the
+//!   API and, when the relay changed, the relay, so the page reads this
+//!   job's progress again once it reconnects.
 
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -43,6 +46,7 @@ pub enum Job {
         #[serde(default = "yes")]
         safety: bool,
     },
+    Update,
 }
 
 fn yes() -> bool {
@@ -53,7 +57,7 @@ impl Job {
     pub fn snapshot(&self) -> Option<&str> {
         match self {
             Job::Download { snapshot } | Job::Restore { snapshot, .. } => Some(snapshot),
-            Job::RestoreFile { .. } => None,
+            Job::RestoreFile { .. } | Job::Update => None,
         }
     }
 
@@ -71,6 +75,10 @@ impl Job {
     pub fn steps(&self) -> Vec<String> {
         match self {
             Job::Download { .. } => vec!["Downloading".into()],
+            Job::Update => vec![
+                "Fetching the new releases".into(),
+                "Installing and restarting what changed".into(),
+            ],
             Job::Restore { safety, .. } | Job::RestoreFile { safety } => [
                 "Taking a snapshot of everything as it is now",
                 "Stopping Buzz and the agents",
@@ -164,6 +172,7 @@ pub async fn run() -> Result<()> {
             let _ = std::fs::remove_file(&upload);
             restored
         }
+        Job::Update => update(&paths, &mut status).await,
     };
     status.finished = Some(now());
     match &result {
@@ -177,7 +186,7 @@ pub async fn run() -> Result<()> {
     // The dashboard shows the outcome at once, and a restore's Folders get
     // their access (never restored) from the restored relay database: all
     // of them, as if never applied.
-    if !matches!(job, Job::Download { .. }) {
+    if matches!(job, Job::Restore { .. } | Job::RestoreFile { .. }) {
         let _ = std::fs::remove_file(super::path(super::FOLDER_GRANTS));
     }
     let _ = Command::new("systemctl")
@@ -310,6 +319,56 @@ async fn restore(
     restored.and(agents)
 }
 
+/// `buzz-server update --now`, its lines into the journal; the second step
+/// once it names what changed. A failure reports buzz-server's last line
+/// (the server is locked, another command holds the lock, a failed step).
+async fn update(paths: &Paths, status: &mut Status) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = super::as_admin(&paths.admin, paths.server.join("vps/buzz-server"))
+        .arg("update")
+        .env("BUZZ_SERVER_NOW", "1")
+        .current_dir("/")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running buzz-server update")?;
+    let stdout = child.stdout.take().context("buzz-server's output")?;
+    let stderr = child.stderr.take().context("buzz-server's errors")?;
+    let errors = tokio::spawn(async move {
+        let mut last = None;
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            eprintln!("{line}");
+            if !line.trim().is_empty() {
+                last = Some(line);
+            }
+        }
+        last
+    });
+    let mut lines = BufReader::new(stdout).lines();
+    while let Some(line) = lines.next_line().await.context("reading buzz-server")? {
+        println!("{line}");
+        if status.step == 0 && update_installing(&line) {
+            status.step = 1;
+            report(status)?;
+        }
+    }
+    let exit = child.wait().await.context("waiting for buzz-server")?;
+    let last = errors.await.ok().flatten();
+    if !exit.success() {
+        let why = last
+            .map(|l| l.trim_start_matches("buzz-server: ").to_string())
+            .unwrap_or_else(|| format!("buzz-server update failed ({exit})"));
+        bail!("{why}");
+    }
+    Ok(())
+}
+
+/// buzz-server has fetched what changed and starts installing it.
+fn update_installing(line: &str) -> bool {
+    line.starts_with("buzz-server: changed:")
+}
+
 /// The agent units running now, to start again after the restore.
 async fn running_agents() -> Vec<String> {
     let Ok(output) = Command::new("systemctl")
@@ -400,5 +459,14 @@ mod tests {
                 .unwrap();
         assert_eq!(unsafe_restore.steps()[0], "Stopping Buzz and the agents");
         assert_eq!(civil_date(20_422), "2025-11-30");
+        let update: Job = serde_json::from_str(r#"{"kind":"update"}"#).unwrap();
+        assert_eq!(update, Job::Update);
+        assert!(update.validate().is_ok());
+        assert!(update_installing(
+            "buzz-server: changed: buzz-web mage-agent"
+        ));
+        assert!(!update_installing(
+            "buzz-server: fetched buzz-web web-2026.12.12-0930-a41c0d2"
+        ));
     }
 }

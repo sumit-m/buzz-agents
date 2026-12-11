@@ -34,6 +34,13 @@
 #                             are kept
 # One backup or restore runs at a time; another waits up to an hour.
 set -euo pipefail
+# buzz-server's lock (see there): waits up to an hour for a command or a
+# restore to finish, unless the buzz-server command holding it ran this.
+if [[ -z "${BUZZ_SERVER_LOCKED:-}" ]]; then
+  exec 9>>/run/lock/buzz-server.lock
+  flock -w 3600 9 || { echo "backup: a buzz-server command or a restore held the lock for an hour" >&2; exit 1; }
+  export BUZZ_SERVER_LOCKED=1
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=restic.sh
 . "$here/restic.sh"

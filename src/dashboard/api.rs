@@ -19,6 +19,7 @@
 //!   POST /server-admin/restore-file                     restores the upload
 //!                                                       (`{"safety"}` too)
 //!   GET  /server-admin/job                              the job's progress
+//!   POST /server-admin/update                           buzz-server update
 
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -188,6 +189,7 @@ pub async fn respond(
                 value["communities"] = json!(stats.communities.keys().collect::<Vec<_>>());
                 value["backups"] = json!(stats.backups);
                 value["job"] = json!(read_json::<jobs::Status>(&super::path(JOB_STATUS)));
+                value["packages"] = json!(stats.packages);
             }
             Ok(Answer::Json(StatusCode::OK, value))
         }
@@ -275,6 +277,11 @@ pub async fn respond(
                 StatusCode::OK,
                 json!({ "url": format!("{PREFIX}upload/{token}") }),
             ))
+        }
+        (&Method::POST, ["update"]) => {
+            need_whole()?;
+            start(Job::Update).await?;
+            Ok(Answer::Done)
         }
         (&Method::POST, ["restore-file"]) => {
             need_whole()?;
@@ -478,7 +485,7 @@ async fn start(job: Job) -> Result<(), Refused> {
         } else {
             return Err(refused(
                 StatusCode::CONFLICT,
-                "A restore is running; wait until it finishes",
+                "A restore or update is running; wait until it finishes",
             ));
         }
     }
