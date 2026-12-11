@@ -1,6 +1,6 @@
 //! The Packages section: each of our released packages as buzz-server
 //! installed it (`RELEASES`) and its latest release on GitHub, asked every
-//! `LATEST_SECS`, and again after an Update (`CHECK_LATEST`), through
+//! `LATEST_SECS`, and again after an Update or Check now (`CHECK_LATEST`), through
 //! github.com's `releases/latest` redirect, as buzz-server's `latest_tag`
 //! does: no API, no token, no rate limit.
 
@@ -15,8 +15,9 @@ pub const RELEASES: &str = "/var/lib/buzz-server/releases";
 /// Where a harness's sign-in store lives once it is installed.
 const HOMES: &str = "/var/lib/buzz-agents";
 pub const LATEST_SECS: u64 = 600;
-/// Present after an Update: the next collection asks GitHub at once.
-pub const CHECK_LATEST: &str = "/run/buzz-admin/check-latest";
+/// Present after an Update or Check now: the next collection asks GitHub at
+/// once. In the API's folder, so it can ask.
+pub const CHECK_LATEST: &str = "/var/lib/buzz-admin/check-latest";
 
 /// (package, repository, harness): the harness is set for a media agent,
 /// shown as not installed until its sign-in store exists.

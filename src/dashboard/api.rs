@@ -20,6 +20,8 @@
 //!                                                       (`{"safety"}` too)
 //!   GET  /server-admin/job                              the job's progress
 //!   POST /server-admin/update                           buzz-server update
+//!   POST /server-admin/check                            asks GitHub for the
+//!                                                       latest releases now
 
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -277,6 +279,13 @@ pub async fn respond(
                 StatusCode::OK,
                 json!({ "url": format!("{PREFIX}upload/{token}") }),
             ))
+        }
+        (&Method::POST, ["check"]) => {
+            need_whole()?;
+            std::fs::write(super::path(super::packages::CHECK_LATEST), b"")
+                .context("asking for a check")?;
+            collect_now().await;
+            Ok(Answer::Done)
         }
         (&Method::POST, ["update"]) => {
             need_whole()?;
