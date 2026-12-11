@@ -9,7 +9,8 @@
 #                             run it again to resume after a failure.
 #   buzz-server update [--now]  each repository's latest release, restarting
 #                             only what changed; waits for builds still
-#                             running (--now: takes what's released)
+#                             running (--now: takes what's released); the
+#                             vendor harnesses only by buzz-harness update
 #   buzz-server sign-in <harness>  installs a harness and signs it in
 #                             (claude, codex, grok, opencode, mage, imagine,
 #                             gpt-image); the models in the harness can be
@@ -693,9 +694,11 @@ update() {
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
   install_agents
   [[ "$changed" == *" buzz-agents "* ]] && units_current
-  # The installed harnesses: theirs to their latest (mage, imagine and
-  # gpt-image from the releases fetched above).
-  harness update
+  # Our media agents from the releases fetched above (skipped where not
+  # installed). Claude, Codex, Grok and OpenCode stay as they are: a new
+  # version may break buzz-acp, so they move only by hand after testing
+  # (sudo buzz-harness update <harness>).
+  harness update "${!harness_repo[@]}"
   if [[ "$changed" == *" buzz-web "* ]]; then
     (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
   fi
