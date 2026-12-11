@@ -85,6 +85,16 @@ declare -A assets=(
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
   [gpt-image-agent]=gpt-image-agent-linux-x86_64.tar.gz
 )
+# Each repository's release tag prefix (`<prefix>-<date>-<time>-<commit>`);
+# releases before the rename are `server-…`.
+declare -A tag_prefix=(
+  [buzz]=relay
+  [buzz-web]=web
+  [buzz-agents]=agents
+  [mage-agent]=mage
+  [grok-imagine-agent]=imagine
+  [gpt-image-agent]=gpt-image
+)
 # The server's own; a harness's release carries its CLI (mage-cli,
 # grok-imagine-cli, gpt-image-cli).
 required=(buzz buzz-web buzz-agents)
@@ -219,7 +229,7 @@ fetch() {
   sudo install -d -o "$USER" "$state/releases"
   for repo in "${available[@]}"; do
     tag="$(latest_tag "$repo")"
-    [[ "$tag" =~ ^server- ]] || die "$owner_repo/$repo has no release"
+    [[ "$tag" =~ ^(server|${tag_prefix[$repo]})- ]] || die "$owner_repo/$repo has no release"
     have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
     [[ "$have" == "$tag" ]] && continue
     asset="${assets[$repo]}"
