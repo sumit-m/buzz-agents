@@ -8,7 +8,9 @@
 #     hold uncommitted, stashed or unpushed work (listed as kept); an agent
 #     clones again when it next needs one;
 #   - Claude Code and Codex session logs older than LOG_DAYS;
-#   - cargo downloads unused for 30 days.
+#   - cargo downloads unused for 30 days;
+#   - apt's downloaded packages (`apt-get clean`), where sudo needs no
+#     password, as on a server set up by buzz-server.
 #
 #   server/cleanup.sh [--dry-run]
 set -euo pipefail
@@ -88,4 +90,9 @@ for home in $(homes); do
       while IFS= read -r -d '' crate; do remove "$crate"; done
   fi
 done
+if ((dry)); then
+  echo "apt-get clean (dry run: skipped)"
+elif sudo -n true 2>/dev/null; then
+  sudo -n apt-get clean && echo "apt-get clean"
+fi
 echo "cleanup done"
