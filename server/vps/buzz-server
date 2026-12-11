@@ -85,8 +85,7 @@ declare -A assets=(
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
   [gpt-image-agent]=gpt-image-agent-linux-x86_64.tar.gz
 )
-# Each repository's release tag prefix (`<prefix>-<date>-<time>-<commit>`);
-# releases before the rename are `server-…`.
+# Each repository's release tag prefix (`<prefix>-<date>-<time>-<commit>`).
 declare -A tag_prefix=(
   [buzz]=relay
   [buzz-web]=web
@@ -229,7 +228,7 @@ fetch() {
   sudo install -d -o "$USER" "$state/releases"
   for repo in "${available[@]}"; do
     tag="$(latest_tag "$repo")"
-    [[ "$tag" =~ ^(server|${tag_prefix[$repo]})- ]] || die "$owner_repo/$repo has no release"
+    [[ "$tag" == "${tag_prefix[$repo]}-"[0-9]* ]] || die "$owner_repo/$repo has no release"
     have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
     [[ "$have" == "$tag" ]] && continue
     asset="${assets[$repo]}"
