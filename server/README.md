@@ -171,8 +171,8 @@ release and restarts only what changed (the relay when its image changed,
 agents whose binaries changed, Caddy when its Caddyfile changed, the file
 server), and updates the installed media agents (mage, imagine,
 gpt-image). Claude, Codex, Grok and OpenCode are not updated: a new version
-can break buzz-acp, so update one by hand after testing it (`buzz-server
-update-harness <harness>`; its agents restart). Keys, logins, the `.env`
+can break buzz-acp, so update one by hand after testing it (`sudo
+buzz-harness update <harness>`). Keys, logins, the `.env`
 and `agents.toml` stay as they are. github.com can serve the previous "latest" for a minute after a
 release; run it again if it finds nothing new.
 
