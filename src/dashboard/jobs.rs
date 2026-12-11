@@ -77,7 +77,7 @@ impl Job {
             Job::Download { .. } => vec!["Downloading".into()],
             Job::Update => vec![
                 "Fetching the new releases".into(),
-                "Installing and restarting what changed".into(),
+                "Installing packages and restarting".into(),
             ],
             Job::Restore { safety, .. } | Job::RestoreFile { safety } => [
                 "Taking a snapshot of everything as it is now",
