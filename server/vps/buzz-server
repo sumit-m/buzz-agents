@@ -267,6 +267,20 @@ fetch() {
 
 has_volume() { [[ -f "$data_img" ]]; }
 unlocked() { mountpoint -q "$data_mnt"; }
+# The relay images other than `image`, the one running: pulled by digest,
+# they keep their name, so `docker image prune` leaves them, and `prune -a`
+# would take the backup tool's image too. Their blocks go back with
+# trim_data.
+old_relays() {
+  local keep old
+  keep="$(docker image inspect -f '{{.Id}}' "$1")"
+  old="$(docker image ls -q --no-trunc "${1%@*}" | grep -vxF "$keep" | sort -u || true)"
+  [[ -n "$old" ]] || return 0
+  # shellcheck disable=SC2086 # one ID a word
+  docker image rm $old >/dev/null 2>&1 || true
+  log "removed $(wc -l <<<"$old") old relay image(s)"
+}
+
 # Space freed inside the data volume back to the disk now, not at the weekly
 # fstrim.
 trim_data() {
@@ -705,11 +719,8 @@ update() {
       sed -i "s|^BUZZ_IMAGE=.*|BUZZ_IMAGE=$image|" "$server_env"
       log "relay: $running -> $image"
       (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -3)
-      # The previous relay image and any other unused one, then their blocks
-      # handed back to the disk (the data volume is a file on it).
-      docker image prune -f >/dev/null
+      old_relays "$image"
       trim_data
-      log "removed unused images"
     fi
   fi
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
