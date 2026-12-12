@@ -9,7 +9,7 @@ services:
   relay:
     # Upstream's image keeps every deleted file and git object; the fork's
     # frees them (hard deletes, media GC, git compaction).
-    image: ${BUZZ_IMAGE:?set BUZZ_IMAGE to the fork's relay image (server/build-relay-image.sh)}
+    image: ${BUZZ_IMAGE:?set BUZZ_IMAGE to the fork's relay image (server/update-relay.sh)}
     env_file: !override
       - ${BUZZ_SERVER_ENV:?}
     environment:

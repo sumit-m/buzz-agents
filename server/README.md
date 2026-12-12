@@ -12,11 +12,11 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 
 ## Set up
 
-1. Build the relay image from the fork: `server/build-relay-image.sh`.
-2. Make `~/.config/buzz-server/.env` from [env.example](env.example).
-3. Build the web client: `node web/build.mjs` in buzz-web.
-4. `server/up.sh up -d --wait`.
-5. Install the agents ([../README.md](../README.md)) and the timers:
+1. Make `~/.config/buzz-server/.env` from [env.example](env.example).
+2. Build the web client: `node web/build.mjs` in buzz-web.
+3. `server/update-relay.sh`: the latest relay release's image, then starts the
+   stack (`--build` for a build of the fork checkout).
+4. Install the agents ([../README.md](../README.md)) and the timers:
 
    ```sh
    cd systemd/user
@@ -24,8 +24,8 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
    systemctl --user daemon-reload
    systemctl --user enable --now buzz-cleanup.timer buzz-health.timer
    ```
-6. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
-7. The backup repository, once: `server/backup.sh --init`, then copy
+5. As root: cap the journal with [journald-buzz.conf](journald-buzz.conf).
+6. The backup repository, once: `server/backup.sh --init`, then copy
    `~/.config/buzz-server/restic-password` into a password manager.
 
 ## A new VPS, from GitHub
