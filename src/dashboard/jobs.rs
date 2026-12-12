@@ -80,10 +80,10 @@ impl Job {
                 "Installing packages and restarting".into(),
             ],
             Job::Restore { safety, .. } | Job::RestoreFile { safety } => [
-                "Taking a snapshot of everything as it is now",
-                "Stopping Buzz and the agents",
-                "Restoring the data",
-                "Starting Buzz and the agents",
+                "Taking a snapshot",
+                "Stopping Buzz and agents",
+                "Restoring data",
+                "Starting Buzz and agents",
             ]
             .into_iter()
             .skip(usize::from(!safety))
@@ -461,7 +461,7 @@ mod tests {
         let unsafe_restore: Job =
             serde_json::from_str(r#"{"kind":"restore","snapshot":"b1b5c151","safety":false}"#)
                 .unwrap();
-        assert_eq!(unsafe_restore.steps()[0], "Stopping Buzz and the agents");
+        assert_eq!(unsafe_restore.steps()[0], "Stopping Buzz and agents");
         assert_eq!(civil_date(20_422), "2025-11-30");
         let update: Job = serde_json::from_str(r#"{"kind":"update"}"#).unwrap();
         assert_eq!(update, Job::Update);
