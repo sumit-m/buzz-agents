@@ -150,6 +150,7 @@ that was here before stays). `update` leaves them as they are.
 | `doc` | openpyxl, pandas, python-docx, python-pptx, pypdf in that environment (offers to install `python3` first) |
 | `sqlite3` | `sqlite3` |
 | `gh` | the GitHub CLI (Ubuntu's), signed in nowhere |
+| `archives` | `bsdtar` (libarchive), which reads rar, 7z, iso, xz and more; the file server restarts with it so Files can open those archives |
 | `playwright` | Playwright with Chromium (headless) in `/opt/buzz-agents/playwright`, about 300 MB; agents `require('playwright')` |
 
 `python3` and `playwright` add to `agents.toml`'s `[env]` (`PATH`;
