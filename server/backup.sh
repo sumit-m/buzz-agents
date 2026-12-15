@@ -137,12 +137,13 @@ for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list"; do
   mounts+=(-v "$dir:$dir:ro")
   paths+=("$dir")
 done
-for id in claude codex grok opencode mage imagine gpt-image; do
+agents_bin="${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}"
+for id in $("$agents_bin" harness list 2>/dev/null | cut -f1); do
   while IFS= read -r login; do
     [[ -e "$login" ]] || continue
     mounts+=(-v "$login:$login:ro")
     paths+=("$login")
-  done < <("${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}" harness logins "$id" 2>/dev/null || true)
+  done < <("$agents_bin" harness logins "$id" 2>/dev/null || true)
 done
 
 if [[ -d "$folders" ]]; then

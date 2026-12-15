@@ -269,6 +269,26 @@ pub enum State {
 mod tests {
     use super::*;
 
+    /// buzz-harness and buzz-server keep their own list of harnesses (they
+    /// run where this binary may not be installed yet): it must be this one.
+    #[test]
+    fn the_shell_scripts_list_every_harness() {
+        let ids: Vec<&str> = PRESETS.iter().map(|p| p.id).collect();
+        for (script, array) in [
+            (include_str!("../scripts/buzz-harness"), "harnesses=("),
+            (include_str!("../server/vps/buzz-server"), "harness_names=("),
+        ] {
+            let listed: Vec<&str> = script
+                .lines()
+                .find_map(|line| line.strip_prefix(array))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .expect("the script's harness list")
+                .split_whitespace()
+                .collect();
+            assert_eq!(listed, ids, "{array}");
+        }
+    }
+
     #[test]
     fn a_harness_is_ready_once_installed_and_signed_in() {
         let homes = tempfile::tempdir().unwrap();

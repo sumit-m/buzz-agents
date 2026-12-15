@@ -1401,21 +1401,26 @@ path_drop() {
 
 pip_names() { "$venv/bin/pip" list --format=freeze 2>/dev/null | cut -d= -f1 | tr 'A-Z_' 'a-z-' | sort -u; }
 
-install_media() { apt_bundle media ffmpeg imagemagick tesseract-ocr; log "media: ffmpeg, convert/magick, tesseract"; }
-uninstall_media() { apt_unbundle media; }
-install_sqlite3() { apt_bundle sqlite3 sqlite3; log "sqlite3: sqlite3"; }
-uninstall_sqlite3() { apt_unbundle sqlite3; }
-install_gh() { apt_bundle gh gh; log "gh: the GitHub CLI, signed in nowhere (an agent's own GH_TOKEN signs it in)"; }
-uninstall_gh() { apt_unbundle gh; }
-# The file server checks for bsdtar when it starts, so it restarts with it.
-install_archives() {
-  apt_bundle archives libarchive-tools
-  sudo systemctl try-restart buzz-files.service
-  log "archives: bsdtar (rar, 7z, iso, xz and more), for agents and the Files viewer"
-}
-uninstall_archives() {
-  apt_unbundle archives
-  sudo systemctl try-restart buzz-files.service
+# The utilities that are only apt packages: their packages, and what is said
+# once they're in.
+declare -A apt_packages=(
+  [media]="ffmpeg imagemagick tesseract-ocr" [sqlite3]=sqlite3 [gh]=gh [archives]=libarchive-tools
+)
+declare -A apt_installed=(
+  [media]="media: ffmpeg, convert/magick, tesseract"
+  [sqlite3]="sqlite3: sqlite3"
+  [gh]="gh: the GitHub CLI, signed in nowhere (an agent's own GH_TOKEN signs it in)"
+  [archives]="archives: bsdtar (rar, 7z, iso, xz and more), for agents and the Files viewer"
+)
+
+# apt_utility <install|uninstall> <name>
+apt_utility() {
+  local verb="$1" name="$2" pkgs
+  read -ra pkgs <<<"${apt_packages[$name]}"
+  if [[ "$verb" == install ]]; then apt_bundle "$name" "${pkgs[@]}"; else apt_unbundle "$name"; fi
+  # The file server checks for bsdtar when it starts, so it restarts with it.
+  [[ "$name" != archives ]] || sudo systemctl try-restart buzz-files.service
+  [[ "$verb" != install ]] || log "${apt_installed[$name]}"
 }
 
 install_python3() {
@@ -1513,7 +1518,11 @@ utility() {
   if [[ "$verb" == uninstall ]]; then
     installed "$what" || die "$what isn't installed"
   fi
-  "${verb}_$what"
+  if [[ -n "${apt_packages[$what]:-}" ]]; then
+    apt_utility "$verb" "$what"
+  else
+    "${verb}_$what"
+  fi
 }
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
