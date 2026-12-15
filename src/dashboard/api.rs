@@ -24,6 +24,7 @@
 //!                                                       latest releases now
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll};
 
@@ -138,6 +139,10 @@ struct Pending {
 }
 
 static DOWNLOAD: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Whether a browser is reading the download pipe now; a download it reads
+/// is never stopped for another.
+static STREAMING: AtomicBool = AtomicBool::new(false);
 
 struct PendingUpload {
     token: String,
@@ -381,10 +386,7 @@ pub async fn download(path: &str) -> Result<Answer, Refused> {
     .context("opening the download")?;
     Ok(Answer::Archive {
         name: pending.name,
-        body: FileBody {
-            file,
-            buf: vec![0; 256 * 1024],
-        },
+        body: FileBody::new(file),
     })
 }
 
@@ -490,6 +492,12 @@ async fn start(job: Job) -> Result<(), Refused> {
     if jobs::job_running().await {
         let current: Option<jobs::Status> = read_json(&super::path(JOB_STATUS));
         if current.is_some_and(|s| matches!(s.job, Some(Job::Download { .. }))) {
+            if STREAMING.load(Ordering::SeqCst) {
+                return Err(refused(
+                    StatusCode::CONFLICT,
+                    "A download is in progress; wait until it finishes",
+                ));
+            }
             systemctl(&["stop", JOB_UNIT]).await?;
         } else {
             return Err(refused(
@@ -497,6 +505,11 @@ async fn start(job: Job) -> Result<(), Refused> {
                 "A restore or update is running; wait until it finishes",
             ));
         }
+    }
+    // A pipe a stopped download left behind would be opened in place of the
+    // new job's; the new job makes its own.
+    if matches!(job, Job::Download { .. }) {
+        let _ = std::fs::remove_file(super::path(DOWNLOAD_PIPE));
     }
     write_json(&super::path(JOB_REQUEST), &job, 0o644)?;
     // The job's first report replaces any earlier outcome.
@@ -540,10 +553,44 @@ fn snapshot_name(time: u64) -> String {
     format!("{date}T{:02}{:02}Z", secs / 3600, (secs % 3600) / 60)
 }
 
-/// A file (the download pipe) as a response body.
+/// A file (the download pipe) as a response body. The pipe ends when its
+/// job's `restic dump` does, whether it finished or not, so at the end the
+/// job's outcome decides: a failed one ends the response with an error, and
+/// the browser keeps no truncated archive as if whole.
 pub struct FileBody {
     file: tokio::fs::File,
     buf: Vec<u8>,
+    outcome: Option<tokio::task::JoinHandle<bool>>,
+}
+
+impl FileBody {
+    fn new(file: tokio::fs::File) -> Self {
+        STREAMING.store(true, Ordering::SeqCst);
+        Self {
+            file,
+            buf: vec![0; 256 * 1024],
+            outcome: None,
+        }
+    }
+}
+
+impl Drop for FileBody {
+    fn drop(&mut self) {
+        STREAMING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whether the download job that wrote the pipe finished: waits for its unit
+/// to stop, then reads its report.
+async fn download_succeeded() -> bool {
+    for _ in 0..120 {
+        if !jobs::job_running().await {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    read_json::<jobs::Status>(&super::path(JOB_STATUS))
+        .is_some_and(|s| s.state == "done" && matches!(s.job, Some(Job::Download { .. })))
 }
 
 impl Body for FileBody {
@@ -555,9 +602,21 @@ impl Body for FileBody {
         cx: &mut TaskContext<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
         let this = self.get_mut();
+        if let Some(outcome) = this.outcome.as_mut() {
+            return match std::future::Future::poll(Pin::new(outcome), cx) {
+                Poll::Ready(Ok(true)) => Poll::Ready(None),
+                Poll::Ready(_) => Poll::Ready(Some(Err(std::io::Error::other(
+                    "the backup download did not finish",
+                )))),
+                Poll::Pending => Poll::Pending,
+            };
+        }
         let mut read = ReadBuf::new(&mut this.buf);
         match Pin::new(&mut this.file).poll_read(cx, &mut read) {
-            Poll::Ready(Ok(())) if read.filled().is_empty() => Poll::Ready(None),
+            Poll::Ready(Ok(())) if read.filled().is_empty() => {
+                this.outcome = Some(tokio::spawn(download_succeeded()));
+                Pin::new(this).poll_frame(cx)
+            }
             Poll::Ready(Ok(())) => {
                 Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(read.filled())))))
             }
