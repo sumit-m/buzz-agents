@@ -136,15 +136,29 @@ install_claude() {
     done
     printf '{"name":"buzz-agents-claude","private":true,"dependencies":{"@agentclientprotocol/claude-agent-acp":"%s"},"overrides":{%s}}\n' \
       "$CLAUDE_ACP_VERSION" "$overrides" >"$opt/claude/package.json"
-    # Node gives each address 250 ms by default, too little on a slow link.
-    (cd "$opt/claude" && umask 022 &&
-      PATH="$opt/node/bin:$PATH" \
-      NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
-        npm install --no-fund --no-audit --loglevel=error --cache "$opt/claude/.npm-cache" >/dev/null)
+    npm_install "$opt/claude"
     fresh=1
   fi
+  rm -rf "$opt/claude/.npm-cache"
   ((fresh)) && changed claude
   return 0
+}
+
+# npm install in `dir` with a download cache of its own, removed after:
+# npm keeps every version it ever fetched, so a kept cache grows with each
+# update. On disk beside the install, not /tmp (in memory on a server).
+npm_install() {
+  local dir="$1" cache
+  cache="$(mktemp -d "$opt/.npm-cache.XXXXXX")"
+  # Node gives each address 250 ms by default, too little on a slow link.
+  (cd "$dir" && umask 022 &&
+    PATH="$opt/node/bin:$PATH" \
+    NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
+      npm install --no-fund --no-audit --loglevel=error --cache "$cache" >/dev/null) || {
+    rm -rf "$cache"
+    return 1
+  }
+  rm -rf "$cache"
 }
 
 install_codex() {
@@ -158,12 +172,10 @@ install_codex() {
     mkdir -p "$opt/codex"
     printf '{"name":"buzz-agents-codex","private":true,"dependencies":{"@agentclientprotocol/codex-acp":"%s"},"overrides":{"@openai/codex":"%s"}}\n' \
       "$CODEX_ACP_VERSION" "$CODEX_VERSION" >"$opt/codex/package.json"
-    (cd "$opt/codex" && umask 022 &&
-      PATH="$opt/node/bin:$PATH" \
-      NODE_OPTIONS="${NODE_OPTIONS:-} --network-family-autoselection-attempt-timeout=3000" \
-        npm install --no-fund --no-audit --loglevel=error --cache "$opt/codex/.npm-cache" >/dev/null)
+    npm_install "$opt/codex"
     fresh=1
   fi
+  rm -rf "$opt/codex/.npm-cache"
   # Its login lasts 10 days and refreshes once; a daily timer keeps it fresh
   # for every agent (buzz-agents refresh-logins).
   "$agents" refresh-logins --timer on >/dev/null
