@@ -141,9 +141,16 @@ mark() { sudo install -d "$state" && echo "$1" | sudo tee "$state/step" >/dev/nu
 # Update, a restore or the nightly backup (backup.sh and restore.sh take the
 # same lock unless a command holding it started them). Held across the
 # re-exec into a newly fetched buzz-server.
-lock_file=/run/lock/buzz-server.lock
+# In a folder of the admin's own: /run/lock is everyone's, so anyone could
+# take the lock first and hold it.
+lock_dir=/run/buzz-server
+lock_file="$lock_dir/lock"
 hold_lock() {
   [[ -z "${BUZZ_SERVER_LOCKED:-}" ]] || return 0
+  if [[ ! -d "$lock_dir" ]]; then
+    printf 'd %s 0700 %s %s -\n' "$lock_dir" "$USER" "$USER" | sudo tee /etc/tmpfiles.d/buzz-server.conf >/dev/null
+    sudo systemd-tmpfiles --create /etc/tmpfiles.d/buzz-server.conf
+  fi
   exec 9>>"$lock_file"
   flock -n 9 || die "another buzz-server command, a restore or a backup is running; try again once it finishes"
   export BUZZ_SERVER_LOCKED=1

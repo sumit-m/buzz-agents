@@ -37,7 +37,11 @@ set -euo pipefail
 # buzz-server's lock (see there): waits up to an hour for a command or a
 # restore to finish, unless the buzz-server command holding it ran this.
 if [[ -z "${BUZZ_SERVER_LOCKED:-}" ]]; then
-  exec 9>>/run/lock/buzz-server.lock
+  # A machine without buzz-server's lock folder (a development one) locks
+  # in the user's own runtime folder.
+  lock_file=/run/buzz-server/lock
+  [[ -d /run/buzz-server ]] || lock_file="${XDG_RUNTIME_DIR:-$HOME/.cache}/buzz-server.lock"
+  exec 9>>"$lock_file"
   flock -w 3600 9 || { echo "backup: a buzz-server command or a restore held the lock for an hour" >&2; exit 1; }
   export BUZZ_SERVER_LOCKED=1
 fi

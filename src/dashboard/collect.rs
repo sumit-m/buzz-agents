@@ -706,8 +706,6 @@ async fn certificates() -> BTreeMap<String, u64> {
         return BTreeMap::new();
     };
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let dir = std::env::temp_dir().join(format!("buzz-certs-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
     let mut found = BTreeMap::new();
     for block in text.split("== ").filter(|b| !b.trim().is_empty()) {
         let Some((path, pem)) = block.split_once('\n') else {
@@ -719,14 +717,10 @@ async fn certificates() -> BTreeMap<String, u64> {
         else {
             continue;
         };
-        let file = dir.join("cert.pem");
-        if std::fs::write(&file, pem).is_ok() {
-            if let Some(expiry) = server::certificate_expiry(&file).await {
-                found.insert(name, expiry);
-            }
+        if let Some(expiry) = server::certificate_expiry(pem).await {
+            found.insert(name, expiry);
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     found
 }
 

@@ -14,9 +14,13 @@ host. An agent that should reach more runs outside Buzz.
   home in `/var/lib/buzz-agents/buzz-<key>`. An agent the web app creates has
   a key of its own, named after it. The same identity in two communities is
   one user: the key already reaches both on the relay.
-- **Sandboxed units:** the host is read-only, `/home` and WSL's Windows drives
-  are hidden, `/tmp` and other processes are private, no privilege gain, no
-  cloud metadata address. Only the agent's own home is writable.
+- **Sandboxed units:** the host is read-only (readable, not writable),
+  `/home` and WSL's Windows drives are hidden, `/tmp` and other processes are
+  private, no privilege gain, no cloud metadata address (IPv4, and AWS's
+  IPv6 one). Writable: the agent's own home, the Folders its channels share
+  (their ACLs decide), and for mage, imagine and gpt-image their harness's
+  shared store folder. Of the agents' instructions and settings, each sees
+  only its own.
 - **Keys** live in `/etc/buzz-agents/secrets`, which agents can't read; each
   unit gets only its own as a systemd credential.
 - **Harnesses** (presets, `src/harnesses.rs`): claude, codex, grok, opencode, mage,

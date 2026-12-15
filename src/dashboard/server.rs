@@ -268,14 +268,22 @@ pub fn reboot_required() -> bool {
     Path::new("/run/reboot-required").exists()
 }
 
-/// `notAfter=Feb 28 03:30:00 2027 GMT` → Unix seconds.
-pub async fn certificate_expiry(cert: &Path) -> Option<u64> {
-    let output = Command::new("openssl")
-        .args(["x509", "-noout", "-enddate", "-dateopt", "iso_8601", "-in"])
-        .arg(cert)
-        .output()
-        .await
+/// A PEM certificate's `notAfter=Feb 28 03:30:00 2027 GMT` → Unix seconds.
+/// Read from stdin: no file of it is written where others could reach.
+pub async fn certificate_expiry(pem: &str) -> Option<u64> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = Command::new("openssl")
+        .args(["x509", "-noout", "-enddate", "-dateopt", "iso_8601"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .ok()?;
+    let mut stdin = child.stdin.take()?;
+    stdin.write_all(pem.as_bytes()).await.ok()?;
+    drop(stdin);
+    let output = child.wait_with_output().await.ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let date = text.trim().strip_prefix("notAfter=")?;
     let output = Command::new("date")

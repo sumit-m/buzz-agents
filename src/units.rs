@@ -48,8 +48,9 @@ LockPersonality=yes
 # /etc/resolv.conf points at, is bound back.
 TemporaryFileSystem=/mnt:ro
 BindReadOnlyPaths=-/mnt/wsl/resolv.conf
-# Cloud instance metadata (credentials on most VPS providers).
-IPAddressDeny=169.254.169.254
+# Cloud instance metadata (credentials on most VPS providers), IPv4 and
+# AWS's IPv6 address.
+IPAddressDeny=169.254.169.254 fd00:ec2::254
 ";
 
 pub fn template(config_path: &Path) -> String {
