@@ -263,8 +263,22 @@ async fn create(
         let _ = std::fs::remove_file(config.secrets.join(&key));
         return Err(e);
     }
-    apply(config_path).await?;
-    systemctl(&["enable", &units::unit_name(&name)]).await?;
+    let started = async {
+        apply(config_path).await?;
+        systemctl(&["enable", &units::unit_name(&name)]).await
+    };
+    if let Err(e) = started.await {
+        // Half made, it would stay in the config but never show: undo it all,
+        // so the name is free and nothing is left behind.
+        let undone = match Config::load(config_path) {
+            Ok(config) => delete(config_path, &config, &name).await.map(drop),
+            Err(load) => Err(load),
+        };
+        return Err(match undone {
+            Ok(()) => e,
+            Err(undo) => e.context(format!("and undoing it failed: {undo:#}")),
+        });
+    }
     Ok(json!({ "name": name, "pubkey": pubkey }))
 }
 
@@ -343,14 +357,11 @@ async fn edit(
     Ok(json!({ "names": names }))
 }
 
+/// Removes everything that can fail first and the config entry last, so a
+/// failed delete leaves the agent listed and a retry finishes it.
 pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<Value> {
     let agent = config.agent(name)?.clone();
     let _ = systemctl(&["disable", "--now", &units::unit_name(name)]).await;
-    let mut doc = communities::load(config_path)?;
-    if let Some(agents) = doc.get_mut("agent").and_then(Item::as_array_of_tables_mut) {
-        agents.retain(|table| table.get("name").and_then(Item::as_str) != Some(name));
-    }
-    communities::save(config_path, &doc)?;
     for path in [
         config.settings_of(&agent),
         config.instructions_of(&agent),
@@ -395,6 +406,11 @@ pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<V
             let _ = std::fs::remove_file(path);
         }
     }
+    let mut doc = communities::load(config_path)?;
+    if let Some(agents) = doc.get_mut("agent").and_then(Item::as_array_of_tables_mut) {
+        agents.retain(|table| table.get("name").and_then(Item::as_str) != Some(name));
+    }
+    communities::save(config_path, &doc)?;
     apply(config_path).await?;
     Ok(json!({ "copyLeft": shared }))
 }
