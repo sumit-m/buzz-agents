@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use toml_edit::{value, Item, Table};
 
 use crate::communities;
-use crate::config::{is_choice, parse_size, Config};
+use crate::config::{is_choice, parse_size, reserved, Config};
 use crate::dashboard::server::{read_json, write_json};
 use crate::harnesses::{self, State};
 use crate::install;
@@ -235,6 +235,9 @@ async fn create(
     if name.starts_with("signin-") {
         bail!("Names can't start with signin-");
     }
+    if reserved(&name).is_some() {
+        bail!("{name} is a name this server keeps for itself");
+    }
     let key = format!("{name}.key");
     // Asked again after a failure (the web app retries each step): the one
     // made then, not added yet, is the answer.
@@ -252,6 +255,10 @@ async fn create(
         || config.secrets.join(&key).exists()
     {
         bail!("An agent named {name} already exists on this server");
+    }
+    let user = format!("buzz-{name}");
+    if User::from_name(&user)?.is_some() || Group::from_name(&user)?.is_some() {
+        bail!("{name} is taken by another user on this server");
     }
     for value in [&model, &mode, &effort].into_iter().flatten() {
         if !is_choice(value) {

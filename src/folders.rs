@@ -63,45 +63,57 @@ pub fn normalize(
     grants: Option<&Grants>,
     only: Option<&std::collections::BTreeSet<PathBuf>>,
 ) -> Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (Some(owner), Some(group)) = (
         nix::unistd::User::from_name(OWNER)?.map(|u| u.uid.as_raw()),
         nix::unistd::Group::from_name(GROUP)?.map(|g| g.gid.as_raw()),
     ) else {
         return Ok(());
     };
+    normalize_in(&root(), owner, group, grants, only)
+}
+
+fn normalize_in(
+    root: &Path,
+    owner: u32,
+    group: u32,
+    grants: Option<&Grants>,
+    only: Option<&std::collections::BTreeSet<PathBuf>>,
+) -> Result<()> {
     struct Walk<'a> {
         owner: u32,
         group: u32,
         grants: Option<&'a Grants>,
         only: Option<&'a std::collections::BTreeSet<PathBuf>>,
     }
-    fn walk(path: &Path, depth: usize, agents: Option<&[u32]>, w: &Walk) -> Result<()> {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return Ok(());
-        };
-        if meta.file_type().is_symlink() {
-            return Ok(());
-        }
+    fn walk(
+        entry: Entry,
+        path: &Path,
+        depth: usize,
+        agents: Option<&[u32]>,
+        w: &Walk,
+    ) -> Result<()> {
         if depth == 2 && w.only.is_some_and(|only| !only.contains(path)) {
             return Ok(());
         }
-        if meta.uid() != w.owner || meta.gid() != w.group {
-            nix::unistd::chown(
-                path,
+        let stat = entry.stat;
+        if stat.st_uid != w.owner || stat.st_gid != w.group {
+            nix::unistd::fchown(
+                &entry.fd,
                 Some(nix::unistd::Uid::from_raw(w.owner)),
                 Some(nix::unistd::Gid::from_raw(w.group)),
-            )?;
+            )
+            .with_context(|| format!("owning {}", path.display()))?;
         }
-        let mode = meta.mode() & 0o7777;
-        let wanted = match (meta.is_dir(), depth) {
+        let mode = stat.st_mode & 0o7777;
+        let wanted = match (entry.is_dir(), depth) {
             (true, 0) => 0o2755,
             (true, 1) => 0o2750,
             (true, _) => mode | 0o2770,
             (false, _) => mode | 0o660,
         };
         if wanted != mode {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted))?;
+            nix::sys::stat::fchmod(&entry.fd, nix::sys::stat::Mode::from_bits_truncate(wanted))
+                .with_context(|| format!("setting the mode of {}", path.display()))?;
         }
         if let (1, Some(grants)) = (depth, w.grants) {
             let through: Vec<u32> = grants
@@ -109,7 +121,7 @@ pub fn normalize(
                 .filter(|(folder, _)| folder.parent() == Some(path))
                 .flat_map(|(_, uids)| uids.iter().copied())
                 .collect();
-            acl::set_passage(path, wanted, &through)?;
+            acl::set_passage(&entry.fd, path, wanted, &through)?;
         }
         // A Folder's own folder decides for everything in it.
         let agents = match (depth, w.grants) {
@@ -117,11 +129,13 @@ pub fn normalize(
             _ => agents,
         };
         if let Some(agents) = agents.filter(|_| depth >= 2) {
-            acl::set(path, wanted, meta.is_dir(), agents)?;
+            acl::set(&entry.fd, path, wanted, entry.is_dir(), agents)?;
         }
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                walk(&entry?.path(), depth + 1, agents, w)?;
+        if entry.is_dir() {
+            for name in entry.names()? {
+                if let Some(child) = entry.child(&name)? {
+                    walk(child, &path.join(name), depth + 1, agents, w)?;
+                }
             }
         }
         Ok(())
@@ -132,30 +146,94 @@ pub fn normalize(
         grants,
         only,
     };
-    walk(&root(), 0, None, &w)
+    match Entry::open(None, root)? {
+        Some(entry) => walk(entry, root, 0, None, &w),
+        None => Ok(()),
+    }
 }
 
 /// A Unix user (an agent being deleted) out of every Folder's ACL, so a new
 /// agent given its number later reaches nothing through it. Root.
 pub fn forget(uid: u32) -> Result<()> {
-    fn walk(path: &Path, depth: usize, uid: u32) -> Result<()> {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return Ok(());
-        };
-        if meta.file_type().is_symlink() {
-            return Ok(());
-        }
+    fn walk(entry: Entry, path: &Path, depth: usize, uid: u32) -> Result<()> {
         if depth >= 2 {
-            acl::forget(path, uid)?;
+            acl::forget(&entry.fd, path, uid)?;
         }
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                walk(&entry?.path(), depth + 1, uid)?;
+        if entry.is_dir() {
+            for name in entry.names()? {
+                if let Some(child) = entry.child(&name)? {
+                    walk(child, &path.join(name), depth + 1, uid)?;
+                }
             }
         }
         Ok(())
     }
-    walk(&root(), 0, uid)
+    let root = root();
+    match Entry::open(None, &root)? {
+        Some(entry) => walk(entry, &root, 0, uid),
+        None => Ok(()),
+    }
+}
+
+/// A file or folder of a Folder tree, held open. Agents can rename and
+/// replace what is in their Folders at any moment, so root changes only
+/// what it opened, never a path looked up again: a symlink is never opened,
+/// and a folder swapped for one after its listing is not followed.
+pub(crate) struct Entry {
+    pub(crate) fd: std::os::fd::OwnedFd,
+    pub(crate) stat: nix::sys::stat::FileStat,
+}
+
+impl Entry {
+    /// `name` in `dir` (or a path, without one); None when it is gone, a
+    /// symlink, or neither a file nor a folder.
+    pub(crate) fn open(dir: Option<&std::os::fd::OwnedFd>, name: &Path) -> Result<Option<Self>> {
+        use nix::errno::Errno;
+        use nix::fcntl::OFlag;
+        let flags = OFlag::O_RDONLY
+            | OFlag::O_NOFOLLOW
+            | OFlag::O_NONBLOCK
+            | OFlag::O_NOCTTY
+            | OFlag::O_CLOEXEC;
+        let none = nix::sys::stat::Mode::empty();
+        let opened = match dir {
+            Some(dir) => nix::fcntl::openat(dir, name, flags, none),
+            None => nix::fcntl::open(name, flags, none),
+        };
+        let fd = match opened {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT | Errno::ELOOP | Errno::ENXIO | Errno::ENOTDIR) => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", name.display())),
+        };
+        let stat = nix::sys::stat::fstat(&fd)?;
+        let kind = stat.st_mode & nix::libc::S_IFMT;
+        if kind != nix::libc::S_IFDIR && kind != nix::libc::S_IFREG {
+            return Ok(None);
+        }
+        Ok(Some(Self { fd, stat }))
+    }
+
+    pub(crate) fn is_dir(&self) -> bool {
+        self.stat.st_mode & nix::libc::S_IFMT == nix::libc::S_IFDIR
+    }
+
+    /// The names in this folder now; each is opened relative to it only
+    /// when its turn comes, so a large folder holds one descriptor at a time.
+    pub(crate) fn names(&self) -> Result<Vec<std::ffi::OsString>> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut names = Vec::new();
+        for item in nix::dir::Dir::from_fd(self.fd.try_clone()?)? {
+            let name = item?.file_name().to_bytes().to_vec();
+            if name != b"." && name != b".." {
+                names.push(std::ffi::OsString::from(std::ffi::OsStr::from_bytes(&name)));
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> Result<Option<Entry>> {
+        Self::open(Some(&self.fd), Path::new(name))
+    }
 }
 
 /// POSIX ACLs as Linux keeps them, in the `system.posix_acl_access` and
@@ -163,7 +241,7 @@ pub fn forget(uid: u32) -> Result<()> {
 /// id) entries sorted by tag and id.
 mod acl {
     use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::path::Path;
 
     use anyhow::{Context, Result};
@@ -207,11 +285,16 @@ mod acl {
         Some(bytes)
     }
 
-    fn read(path: &CString, name: &CString) -> Option<Vec<u8>> {
+    fn read(fd: BorrowedFd, name: &CString) -> Option<Vec<u8>> {
         let mut buf = vec![0u8; 4096];
         // SAFETY: the buffer outlives the call and its length is passed.
         let n = unsafe {
-            libc::lgetxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+            libc::fgetxattr(
+                fd.as_raw_fd(),
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
         };
         (n >= 0).then(|| {
             buf.truncate(n as usize);
@@ -219,12 +302,14 @@ mod acl {
         })
     }
 
-    fn write(path: &CString, name: &CString, value: Option<&[u8]>) -> std::io::Result<()> {
-        // SAFETY: valid C strings and a slice whose length is passed.
+    fn write(fd: BorrowedFd, name: &CString, value: Option<&[u8]>) -> std::io::Result<()> {
+        // SAFETY: a valid C string and a slice whose length is passed.
         let done = unsafe {
             match value {
-                Some(v) => libc::lsetxattr(path.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0),
-                None => libc::lremovexattr(path.as_ptr(), name.as_ptr()),
+                Some(v) => {
+                    libc::fsetxattr(fd.as_raw_fd(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0)
+                }
+                None => libc::fremovexattr(fd.as_raw_fd(), name.as_ptr()),
             }
         };
         if done == 0 {
@@ -240,12 +325,12 @@ mod acl {
 
     /// A community's folder: `agents` may pass through (`--x`) but not list
     /// it; no default, so a Folder made in it gets its own.
-    pub fn set_passage(path: &Path, mode: u32, agents: &[u32]) -> Result<()> {
-        let c = CString::new(path.as_os_str().as_bytes())?;
+    pub fn set_passage(fd: impl AsFd, path: &Path, mode: u32, agents: &[u32]) -> Result<()> {
+        let fd = fd.as_fd();
         let n = CString::new(ACCESS)?;
         let value = encode_as(mode, agents, 1);
-        if read(&c, &n) != value {
-            write(&c, &n, value.as_deref())
+        if read(fd, &n) != value {
+            write(fd, &n, value.as_deref())
                 .with_context(|| format!("setting {ACCESS} on {}", path.display()))?;
         }
         Ok(())
@@ -253,8 +338,8 @@ mod acl {
 
     /// `path`'s ACL for `agents` (and, on a folder, the default for what is
     /// made in it); written only when it differs.
-    pub fn set(path: &Path, mode: u32, dir: bool, agents: &[u32]) -> Result<()> {
-        let c = CString::new(path.as_os_str().as_bytes())?;
+    pub fn set(fd: impl AsFd, path: &Path, mode: u32, dir: bool, agents: &[u32]) -> Result<()> {
+        let fd = fd.as_fd();
         let mut wanted = vec![(ACCESS, encode(mode, agents))];
         if dir {
             // What agents or the folder server make in it: shared within the
@@ -263,8 +348,8 @@ mod acl {
         }
         for (name, value) in wanted {
             let n = CString::new(name)?;
-            if read(&c, &n) != value {
-                write(&c, &n, value.as_deref())
+            if read(fd, &n) != value {
+                write(fd, &n, value.as_deref())
                     .with_context(|| format!("setting {name} on {}", path.display()))?;
             }
         }
@@ -273,13 +358,13 @@ mod acl {
 
     /// `uid`'s entries out of `path`'s ACLs; an ACL left with no user
     /// entries goes (the mode says the rest).
-    pub fn forget(path: &Path, uid: u32) -> Result<()> {
-        let c = CString::new(path.as_os_str().as_bytes())?;
+    pub fn forget(fd: impl AsFd, path: &Path, uid: u32) -> Result<()> {
+        let fd = fd.as_fd();
         for name in [ACCESS, DEFAULT] {
             let n = CString::new(name)?;
-            let Some(bytes) = read(&c, &n) else { continue };
+            let Some(bytes) = read(fd, &n) else { continue };
             let Some(kept) = without(&bytes, uid) else { continue };
-            write(&c, &n, kept.as_deref())
+            write(fd, &n, kept.as_deref())
                 .with_context(|| format!("setting {name} on {}", path.display()))?;
         }
         Ok(())
@@ -317,8 +402,9 @@ mod acl {
             let file = dir.path().join("data.csv");
             std::fs::write(&file, "x").unwrap();
             let me = nix::unistd::geteuid().as_raw();
+            let folder = std::fs::File::open(dir.path()).unwrap();
             // Ours to set without root; a filesystem without ACLs skips.
-            if let Err(e) = super::set(dir.path(), 0o2770, true, &[me + 1]) {
+            if let Err(e) = super::set(&folder, dir.path(), 0o2770, true, &[me + 1]) {
                 let unsupported = e
                     .chain()
                     .filter_map(|c| c.downcast_ref::<std::io::Error>())
@@ -326,12 +412,16 @@ mod acl {
                 assert!(unsupported, "{e:#}");
                 return;
             }
-            super::set(&file, 0o660, false, &[me + 1]).unwrap();
-            let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+            let opened = std::fs::File::open(&file).unwrap();
+            super::set(&opened, &file, 0o660, false, &[me + 1]).unwrap();
             let name = std::ffi::CString::new(super::ACCESS).unwrap();
-            assert_eq!(super::read(&path, &name), super::encode(0o660, &[me + 1]));
-            super::forget(&file, me + 1).unwrap();
-            assert_eq!(super::read(&path, &name), None);
+            use std::os::fd::AsFd;
+            assert_eq!(
+                super::read(opened.as_fd(), &name),
+                super::encode(0o660, &[me + 1])
+            );
+            super::forget(&opened, &file, me + 1).unwrap();
+            assert_eq!(super::read(opened.as_fd(), &name), None);
         }
 
         #[test]
@@ -538,10 +628,49 @@ mod tests {
         }
     }
 
+    /// Honest files are shared with the group; what a symlink points at,
+    /// inside or outside the tree, is left alone.
+    #[test]
+    fn the_walk_shares_files_and_never_follows_a_symlink() {
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret");
+        std::fs::write(&secret, "x").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let folder = root.path().join("community").join("data");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = folder.join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&secret, folder.join("link")).unwrap();
+        symlink(outside.path(), folder.join("dir-link")).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o7777;
+
+        let (uid, gid) = (
+            nix::unistd::geteuid().as_raw(),
+            nix::unistd::getegid().as_raw(),
+        );
+        normalize_in(root.path(), uid, gid, None, None).unwrap();
+
+        assert_eq!(mode(&file), 0o660);
+        assert_eq!(mode(&folder), 0o2770);
+        assert_eq!(mode(&root.path().join("community")), 0o2750);
+        assert_eq!(mode(&secret), 0o600);
+        assert_eq!(mode(outside.path()) & 0o2000, 0);
+    }
+
     #[test]
     fn a_community_is_its_relay_host() {
-        assert_eq!(community_of("wss://Buzz.Example.org").unwrap(), "buzz.example.org");
-        assert_eq!(community_of("wss://localhost:8443/").unwrap(), "localhost:8443");
+        assert_eq!(
+            community_of("wss://Buzz.Example.org").unwrap(),
+            "buzz.example.org"
+        );
+        assert_eq!(
+            community_of("wss://localhost:8443/").unwrap(),
+            "localhost:8443"
+        );
         assert!(community_of("https://x").is_err());
     }
 

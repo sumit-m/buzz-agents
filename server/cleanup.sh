@@ -32,10 +32,21 @@ idle_project() {
     -o -type f -mtime "-$IDLE_DAYS" -print -quit 2>/dev/null)" ]]
 }
 
-# Prints why a checkout can't go: work that exists nowhere else. The agent's
-# files belong to its own user, so git is told to trust them.
+# Prints why a checkout in home $2 can't go: work that exists nowhere else.
+# Git runs as the home's owner: a repository's config can run commands, and
+# an agent's must never run as the admin. Not possible here, it stays.
 unsaved() {
-  local git=(git --no-optional-locks -C "$1" -c safe.directory='*')
+  local owner git
+  owner="$(stat -c %u "$2")"
+  if [[ "$owner" == "$(id -u)" ]]; then
+    git=(git)
+  elif sudo -n -u "#$owner" true 2>/dev/null; then
+    git=(sudo -n -u "#$owner" -- git)
+  else
+    echo "cannot be checked as its owner"
+    return 0
+  fi
+  git+=(--no-optional-locks -C "$1")
   "${git[@]}" rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git checkout"; return 0; }
   [[ -z "$("${git[@]}" status --porcelain 2>&1)" ]] || { echo "uncommitted changes"; return 0; }
   [[ -z "$("${git[@]}" stash list 2>&1)" ]] || { echo "stashed changes"; return 0; }
@@ -67,11 +78,13 @@ for home in $(homes); do
       -o \( -name Cargo.toml -o -name package.json \) -type f -print0)
   fi
   for repos in "$workspaces"/*/REPOS "$home/.buzz/REPOS"; do
-    [[ -d "$repos" ]] || continue
+    [[ -d "$repos" && ! -L "$repos" ]] || continue
+    [[ "$(realpath -e "$repos")" == "$(realpath -e "$home")"/* ]] || continue
     for checkout in "$repos"/*/; do
       checkout="${checkout%/}"
+      [[ -L "$checkout" ]] && continue
       idle_project "$checkout" || continue
-      if reason="$(unsaved "$checkout")"; then
+      if reason="$(unsaved "$checkout" "$home")"; then
         echo "keep $checkout: $reason"
       else
         remove "$checkout"

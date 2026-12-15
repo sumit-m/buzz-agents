@@ -215,8 +215,8 @@ impl Config {
                 bail!("agent `{}` is listed twice", agent.name);
             }
             user_for_key(&agent.key_name()).with_context(|| format!("agent `{}`", agent.name))?;
-            if agent.key_stem().starts_with("signin-") {
-                bail!("agent `{}`: `signin-` names the harnesses' sign-in users", agent.name);
+            if let Some(why) = reserved(&agent.key_stem()) {
+                bail!("agent `{}`: {why}", agent.name);
             }
             if !self.communities.contains(&agent.relay) {
                 bail!(
@@ -492,6 +492,26 @@ impl Agent {
     }
 }
 
+/// Why key `stem` can't be an agent's: its Unix user `buzz-<stem>` is one
+/// the server keeps for itself.
+pub fn reserved(stem: &str) -> Option<&'static str> {
+    let user = format!("buzz-{stem}");
+    if stem.starts_with("signin-") {
+        Some("`signin-` names the harnesses' sign-in users")
+    } else if [
+        crate::units::API_USER,
+        crate::units::ADMIN_GROUP,
+        crate::folders::GROUP,
+        crate::folders::OWNER,
+    ]
+    .contains(&user.as_str())
+    {
+        Some("it names one of the server's own users")
+    } else {
+        None
+    }
+}
+
 /// `buzz-<key file name without .key>`, a valid Unix user name.
 fn user_for_key(key: &str) -> Result<String> {
     plain_file_name(key)?;
@@ -684,6 +704,8 @@ pub mod tests {
             "name = \"a\"\nharness = \"mage\"\neffort = \"high\"",
             "name = \"a\"\nharness = \"claude\"\neffort = \"ex treme\"",
             "name = \"signin-claude\"\nharness = \"claude\"",
+            "name = \"files\"\nharness = \"mage\"",
+            "name = \"a\"\nharness = \"mage\"\nkey = \"agents-api.key\"",
             "name = \"a\"\nharness = \"claude\"\nsecrets = { T = \"../token\" }",
         ] {
             assert!(parse(&format!("[[agent]]\n{agent}")).is_err(), "{agent}");
