@@ -4,12 +4,16 @@
 #   - every stack container is running, and healthy where it has a check;
 #   - every agent meant to run is running (`buzz-agents status`; not one
 #     disabled, not added in the web app yet or whose harness isn't signed in);
+#   - the file server's and the agents API's sockets listen, and none of the
+#     server's own units (file server, API, tasks, backup, dashboard
+#     collector, Folder access, login refresh) has failed;
 #   - disk use of the filesystems holding $HOME, the backups and Docker
 #     (and a server's data volume):
 #     warning at DISK_WARN % (75), alert at DISK_ALERT % (90).
 # It sends the owner a DM as the status bot only when the findings change (a
 # new problem, or recovery), so a lasting problem isn't repeated every run and
-# nothing is sent while all is well. The DM is in the home community (the
+# nothing is sent while all is well. A DM that fails to send is tried again
+# on the next run. The DM is in the home community (the
 # relay's RELAY_URL).
 #
 # Settings come from the server .env: BUZZ_DOMAINS (every community),
@@ -80,6 +84,7 @@ tell() {
   fi
   rm -f "$state_dir/health.dm"
   printf 'could not send: %s\n' "$1" >&2
+  return 1
 }
 
 problems=()
@@ -117,6 +122,17 @@ else
   problems+=("buzz-agents is not answering: $(head -1 <<< "$status")")
 fi
 
+# Socket-activated units idle between requests, so their sockets are what
+# must be up; a service that failed stays failed until it runs again.
+for unit in buzz-files.socket buzz-agents-api.socket; do
+  [[ "$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" == loaded ]] || continue
+  systemctl is-active --quiet "$unit" || problems+=("$unit is $(systemctl is-active "$unit")")
+done
+for unit in buzz-files buzz-agents-api buzz-agents-task buzz-backup buzz-admin-collect \
+  buzz-folder-access buzz-agents-refresh-logins; do
+  systemctl is-failed --quiet "$unit.service" 2>/dev/null && problems+=("$unit.service failed")
+done
+
 warnings=()
 while read -r use target; do
   use="${use%\%}"
@@ -129,15 +145,16 @@ done < <(df --output=pcent,target "${disks[@]}" 2>/dev/null | tail -n +2 | sort 
 
 findings="$(printf '%s\n' "${problems[@]}" "${warnings[@]}" | sed '/^$/d' | sort)"
 last="$(cat "$state_dir/health.last" 2>/dev/null || true)"
-printf '%s' "$findings" > "$state_dir/health.last"
+# Recorded only once told, so a DM that didn't go out goes out next run.
 if [[ "$findings" != "$last" ]]; then
   if [[ -z "$findings" ]]; then
-    tell "**Server healthy again.** All checks pass."
+    message="**Server healthy again.** All checks pass."
   else
     level=Warning
     ((${#problems[@]})) && level=Alert
-    tell "**$level**"$'\n'"$(sed 's/^/- /' <<< "$findings")"
+    message="**$level**"$'\n'"$(sed 's/^/- /' <<< "$findings")"
   fi
+  tell "$message" && printf '%s' "$findings" > "$state_dir/health.last"
 fi
 [[ -z "$findings" ]] && echo "healthy" || printf '%s\n' "$findings"
 ((${#problems[@]} == 0))
