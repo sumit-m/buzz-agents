@@ -235,6 +235,9 @@ wanted_repos() {
 }
 
 fetch() {
+  # Run as `$(fetch)`, where bash turns errexit off: a failed download or
+  # unpack must still stop it, and its caller with it.
+  set -e
   local repo tag have tmp asset changed=() available list wanted
   read -ra wanted <<<"$(if (($#)); then echo "$@"; else wanted_repos | xargs; fi)"
   # A command substitution, so public_repos stopping stops this too.
@@ -694,7 +697,9 @@ setup() {
   local step
   if [[ -z "${BUZZ_SERVER_FETCHED+set}" ]]; then
     mark fetch
-    rerun_if_new "$(fetch)" setup
+    local changed
+    changed="$(fetch)"
+    rerun_if_new "$changed" setup
   fi
   for step in volume image dns env_file stack agents fileserver timers backups; do
     mark "$step"
