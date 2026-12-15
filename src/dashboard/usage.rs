@@ -17,6 +17,10 @@ pub const WINDOW_SECS: u64 = 30 * 86_400;
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
     pub agent: String,
+    /// The community it was in: one key may be an agent in several, and each
+    /// community's dashboard counts only its own turns.
+    #[serde(default)]
+    pub host: String,
     pub at: u64,
     pub model: Option<String>,
     #[serde(flatten)]
@@ -99,6 +103,7 @@ pub fn parse(agent: &str, at: u64, payload: &str) -> Option<Turn> {
     let free = tokens == Tokens::default();
     Some(Turn {
         agent: agent.to_string(),
+        host: String::new(),
         at,
         model: payload.model,
         cost: counts

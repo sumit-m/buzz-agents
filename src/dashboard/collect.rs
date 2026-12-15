@@ -300,7 +300,7 @@ async fn refresh_turns(
     let since = cache
         .turns
         .values()
-        .filter(|t| keys.contains_key(&t.agent))
+        .filter(|t| t.host == host && keys.contains_key(&t.agent))
         .map(|t| t.at.saturating_sub(3600))
         .max()
         .map_or(oldest, |s| s.max(oldest));
@@ -315,11 +315,12 @@ async fn refresh_turns(
         let turn = usage::decrypt(secret, &record.owner, &record.content)
             .and_then(|payload| usage::parse(&record.agent, record.at, &payload));
         // Kept even without counts, so it isn't read again.
-        let turn = turn.unwrap_or_else(|| usage::Turn {
+        let mut turn = turn.unwrap_or_else(|| usage::Turn {
             agent: record.agent.clone(),
             at: record.at,
             ..Default::default()
         });
+        turn.host = host.to_string();
         cache.turns.insert(record.id, turn);
     }
     Ok(())
@@ -370,7 +371,10 @@ fn agent_rows(
                 .unwrap_or_default();
             let (mut usage, mut usage_before) = pubkey
                 .as_ref()
-                .map(|p| super::usage::windows(turns.values(), p, agent.model.as_deref(), at))
+                .map(|p| {
+                    let here = turns.values().filter(|t| t.host == host);
+                    super::usage::windows(here, p, agent.model.as_deref(), at)
+                })
                 .unwrap_or_default();
             if let Some([images, videos, images_before, videos_before]) =
                 pubkey.as_ref().and_then(|p| media.get(p))
