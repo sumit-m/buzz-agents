@@ -563,7 +563,9 @@ pub fn parse_size(value: &str) -> Result<u64> {
         "G" => 1 << 30,
         _ => bail!("unknown size unit `{unit}`; use K, M or G"),
     };
-    Ok(number * factor)
+    number
+        .checked_mul(factor)
+        .with_context(|| format!("size `{value}` is too large"))
 }
 
 #[cfg(test)]
@@ -715,6 +717,7 @@ pub mod tests {
         assert_eq!(parse_size("512M").unwrap(), 512 << 20);
         assert_eq!(parse_size("4g").unwrap(), 4 << 30);
         assert!(parse_size("4T").is_err());
+        assert!(parse_size("20000000000G").is_err());
     }
 
     #[test]

@@ -114,6 +114,10 @@ else
   restic_run --root -v "$restored:/restored" -- --no-lock restore "$snapshot" --target /restored \
     --exclude-xattr 'system.posix_acl_*'
 fi
+# The dump and the folder databases are read from here directly; the
+# snapshot gives them the backing-up admin's uid, which may not be ours.
+[[ ! -d "$restored/staging" ]] ||
+  as_root "$restic_image" chown -R "$(id -u):$(id -g)" /restored/staging
 [[ -s "$restored/staging/postgres.dump" ]] || {
   what="snapshot $snapshot"
   [[ -n "$archive" ]] && what="$archive isn't a Buzz backup: it"
