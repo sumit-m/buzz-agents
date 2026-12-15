@@ -157,17 +157,18 @@ pub async fn collect(config: &Config) -> Result<()> {
         ..Stats::default()
     };
 
-    let containers = budget
-        .run("containers", server::containers(PROJECT))
-        .await
-        .unwrap_or_default();
-    cache.cpu.push(server::cpu_sample(at, &containers)?);
+    // Without an answer from Docker, no CPU sample: a zero one would pull
+    // the containers' share down for the whole window.
+    let containers = budget.run("containers", server::containers(PROJECT)).await;
+    if let Some(containers) = &containers {
+        cache.cpu.push(server::cpu_sample(at, containers)?);
+    }
     cache
         .cpu
         .retain(|s| at.saturating_sub(s.at) <= CPU_WINDOW_SECS);
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     stats.server.cpu = server::cpu_split(&cache.cpu, cores);
-    stats.server.memory = server::memory(&containers)?;
+    stats.server.memory = server::memory(containers.as_deref().unwrap_or_default())?;
     stats.server.uptime_secs = server::uptime();
     stats.server.reboot_required = server::reboot_required();
     if at.saturating_sub(cache.updates_at) >= UPDATES_SECS {
@@ -560,6 +561,8 @@ async fn read_backups(paths: &Paths, cache: &mut Cache, at: u64, budget: &Budget
     }
 }
 
+/// Measure disk use by part. Nothing in `cache` changes until every
+/// measurement is in, so a run that stops partway keeps the last figures.
 async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache: &mut Cache) {
     let mut parts = BTreeMap::new();
     let database = cache
@@ -592,7 +595,7 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
     let git_volume = storage::volume_size(&format!("{PROJECT}_buzz-git-data"), TOOL_IMAGE).await;
     parts.insert("git".to_string(), repos + git_volume);
 
-    cache.repositories.clear();
+    let mut repositories: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
     for (path, bytes) in &listing {
         let mut segments = path.trim_start_matches("/v/buzz-media/repos/").split('/');
         if !path.starts_with("/v/buzz-media/repos/") {
@@ -601,20 +604,19 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
         if let (Some(community), Some(_owner), Some(repo)) =
             (segments.next(), segments.next(), segments.next())
         {
-            cache
-                .repositories
+            repositories
                 .entry(community.to_string())
                 .or_default()
                 .push((repo.to_string(), *bytes));
         }
     }
-    for list in cache.repositories.values_mut() {
+    for list in repositories.values_mut() {
         list.sort_by_key(|r| std::cmp::Reverse(r.1));
     }
 
     let root = folders::root();
     parts.insert("folders".to_string(), storage::du(&root).await);
-    cache.folder_sizes.clear();
+    let mut folder_sizes = BTreeMap::new();
     let registry = folders::Registry::load(&config.folders).unwrap_or_default();
     for folder in registry
         .folders
@@ -622,7 +624,7 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
         .filter(|f| hosts.contains(&f.community))
     {
         let dir = root.join(&folder.community).join(&folder.name);
-        cache.folder_sizes.insert(
+        folder_sizes.insert(
             format!("{}/{}", folder.community, folder.name),
             storage::du(&dir).await,
         );
@@ -642,6 +644,8 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
 
     let at = now();
     let disk = server::df(Path::new("/")).await.unwrap_or_default();
+    cache.repositories = repositories;
+    cache.folder_sizes = folder_sizes;
     let mut history = std::mem::take(&mut cache.storage.history);
     storage::remember(&mut history, at, disk.1);
     cache.storage = Storage {
