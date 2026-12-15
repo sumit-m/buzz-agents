@@ -222,7 +222,9 @@ wait_for_builds() {
 
 # fetch: each repository's latest release into ~/src/<repo>, checked against
 # the release's SHA256SUMS, once no build is running. Prints the repositories
-# that changed.
+# whose fetched release isn't applied yet, including one a failed run left.
+# The tag goes to fetched/<repo>; `applied` moves it to releases/<repo>
+# once the run using it succeeds.
 # The repositories this server takes: its own, and each installed harness's.
 wanted_repos() {
   local id
@@ -239,11 +241,14 @@ fetch() {
   list="$(public_repos "${wanted[@]}")"
   mapfile -t available <<<"$list"
   wait_for_builds "${available[@]}" >&2
-  sudo install -d -o "$USER" "$state/releases"
+  sudo install -d -o "$USER" "$state/releases" "$state/fetched"
   for repo in "${available[@]}"; do
     tag="$(latest_tag "$repo")"
     [[ "$tag" == "${tag_prefix[$repo]}-"[0-9]* ]] || die "$owner_repo/$repo has no release"
-    have="$(cat "$state/releases/$repo" 2>/dev/null || true)"
+    if [[ "$tag" != "$(cat "$state/releases/$repo" 2>/dev/null || true)" ]]; then
+      changed+=("$repo")
+    fi
+    have="$(cat "$state/fetched/$repo" 2>/dev/null || cat "$state/releases/$repo" 2>/dev/null || true)"
     [[ "$have" == "$tag" ]] && continue
     asset="${assets[$repo]}"
     tmp="$(mktemp -d)"
@@ -259,12 +264,21 @@ fetch() {
     fi
     rsync -a --exclude web/dist "$tmp/x/" "$src/$repo/"
     rm -rf -- "$tmp"
-    echo "$tag" >"$state/releases/$repo"
-    changed+=("$repo")
+    echo "$tag" >"$state/fetched/$repo"
     log "fetched $repo $tag" >&2
   done
   sudo ln -sf "$src/buzz-agents/server/vps/buzz-server" /usr/local/bin/buzz-server
   echo "${changed[*]}"
+}
+
+# The fetched releases as applied: the named repositories, or all.
+applied() {
+  local file
+  if (($#)); then set -- "${@/#/$state/fetched/}"; else set -- "$state"/fetched/*; fi
+  for file in "$@"; do
+    [[ -f "$file" ]] && mv -f "$file" "$state/releases/${file##*/}"
+  done
+  return 0
 }
 
 has_volume() { [[ -f "$data_img" ]]; }
@@ -687,6 +701,7 @@ setup() {
     "$step"
   done
   mark 'done'
+  applied
   sudo touch "$state/setup-done"
   log "setup done: $(status_line)"
   signins
@@ -734,6 +749,7 @@ update() {
   if [[ "$changed" == *" buzz-web "* ]]; then
     (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
   fi
+  applied
   "$agents_bin" status
 }
 
@@ -790,6 +806,7 @@ sign_in() {
   harness_known "$id" || die "usage: buzz-server sign-in <${harness_names[*]// /|}>"
   harness_fetch "$id"
   harness sign-in "$id"
+  [[ -n "${harness_repo[$id]:-}" ]] && applied "${harness_repo[$id]}"
   echo "Add $id agents in the web app: Agents > New agent > Server agent."
 }
 
