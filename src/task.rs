@@ -30,6 +30,30 @@ use crate::units::{self, ADMIN_GROUP, API_USER};
 pub const REQUEST: &str = "/var/lib/buzz-admin/task.json";
 pub const RESULT: &str = "/var/lib/buzz-admin/task-result.json";
 
+/// What the API writes to `REQUEST`: the request, and an id the task writes
+/// back with its answer, so the API never takes another request's answer.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Envelope {
+    pub id: String,
+    #[serde(flatten)]
+    pub request: Request,
+}
+
+/// An id no other request of this server shares.
+pub fn request_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{nanos}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum Request {
@@ -63,13 +87,13 @@ pub enum Request {
 }
 
 pub async fn run(config_path: &Path) -> Result<()> {
-    let outcome = match read_json::<Request>(Path::new(REQUEST)) {
-        Some(request) => handle(config_path, request).await,
-        None => Err(anyhow::anyhow!("no request")),
+    let (id, outcome) = match read_json::<Envelope>(Path::new(REQUEST)) {
+        Some(Envelope { id, request }) => (Some(id), handle(config_path, request).await),
+        None => (None, Err(anyhow::anyhow!("no request"))),
     };
     let result = match outcome {
-        Ok(found) => json!({ "ok": found }),
-        Err(e) => json!({ "error": format!("{e:#}") }),
+        Ok(found) => json!({ "id": id, "ok": found }),
+        Err(e) => json!({ "id": id, "error": format!("{e:#}") }),
     };
     write_json(Path::new(RESULT), &result, 0o640)?;
     if let Some(api) = User::from_name(API_USER)? {
@@ -437,5 +461,16 @@ mod tests {
         let edit: Request =
             serde_json::from_str(r#"{"kind":"edit","name":"sonnet","memoryMax":"2G"}"#).unwrap();
         assert!(matches!(edit, Request::Edit { memory_max: Some(ref m), .. } if m == "2G"));
+
+        let written = serde_json::to_string(&Envelope {
+            id: request_id(),
+            request: Request::Delete {
+                name: "sonnet".into(),
+            },
+        })
+        .unwrap();
+        let read: Envelope = serde_json::from_str(&written).unwrap();
+        assert!(matches!(read.request, Request::Delete { ref name } if name == "sonnet"));
+        assert_ne!(request_id(), request_id(), "each request gets its own id");
     }
 }

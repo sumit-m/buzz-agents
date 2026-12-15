@@ -76,24 +76,48 @@ const HARNESSES: &str = "/server-agents/harnesses";
 static TASK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Hands `request` to the task unit and waits for its answer.
+///
+/// Spawned, so a client that hangs up can't drop the lock while the unit
+/// still runs its request: the next request would join that run (`systemctl
+/// start` on a running oneshot waits for it) and take its answer.
 async fn task(request: &crate::task::Request) -> Result<serde_json::Value, Refusal> {
-    let _one = TASK.lock().await;
-    let result = Path::new(crate::task::RESULT);
-    let _ = std::fs::remove_file(result);
-    crate::dashboard::server::write_json(Path::new(crate::task::REQUEST), request, 0o644)?;
-    let status = tokio::process::Command::new("systemctl")
-        .args(["start", units::TASK_UNIT])
-        .status()
+    let request = request.clone();
+    tokio::spawn(run_task(request))
         .await
-        .context("running systemctl")?;
-    let answer: Option<serde_json::Value> = crate::dashboard::server::read_json(result);
-    match answer {
-        Some(answer) => match answer.get("error").and_then(|e| e.as_str()) {
+        .map_err(|e| anyhow::anyhow!("the task request stopped: {e}"))?
+}
+
+async fn run_task(request: crate::task::Request) -> Result<serde_json::Value, Refusal> {
+    let _one = TASK.lock().await;
+    let id = crate::task::request_id();
+    let result = Path::new(crate::task::RESULT);
+    crate::dashboard::server::write_json(
+        Path::new(crate::task::REQUEST),
+        &crate::task::Envelope { id: id.clone(), request },
+        0o644,
+    )?;
+    // A run already going (one this API started before a restart) answers
+    // its own request first; ours is still in the file for the next run.
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(result);
+        let status = tokio::process::Command::new("systemctl")
+            .args(["start", units::TASK_UNIT])
+            .status()
+            .await
+            .context("running systemctl")?;
+        let Some(answer) = crate::dashboard::server::read_json::<serde_json::Value>(result)
+        else {
+            return Err(anyhow::anyhow!("the task unit didn't answer ({status})").into());
+        };
+        if answer.get("id").and_then(|v| v.as_str()) != Some(id.as_str()) {
+            continue;
+        }
+        return match answer.get("error").and_then(|e| e.as_str()) {
             Some(error) => Err(Refusal::new(StatusCode::CONFLICT, error)),
             None => Ok(answer["ok"].clone()),
-        },
-        None => Err(anyhow::anyhow!("the task unit didn't answer ({status})").into()),
+        };
     }
+    Err(anyhow::anyhow!("the task unit kept answering another request").into())
 }
 const MAX_BODY: usize = 64 * 1024;
 
