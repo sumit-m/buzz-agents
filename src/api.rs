@@ -314,6 +314,16 @@ async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply
             .map(answer)
             .map_err(|admin::Refused(status, message)| Refusal(status, message));
     }
+    // The agents obey agents.toml's owner and keep only that owner's
+    // attestations, so after a community changes owner, managing them waits
+    // until the server's operator changes it there too.
+    if owner != config.owner.to_lowercase() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "This community's owner is not the owner of this server's agents. \
+             The server's operator has to set the new owner in agents.toml first.",
+        ));
+    }
     if let Some(rest) = path.strip_prefix(HARNESSES) {
         return harnesses(&method, rest, &target).await.map(boxed);
     }
