@@ -101,8 +101,8 @@ tags=(--tag nightly)
 if [[ "${1:-}" == --before-restore ]]; then
   tags=(--tag before-restore --tag "restores:${2:?the snapshot being restored}")
 fi
-exec 9> "$BACKUP_DIR/.lock"
-flock -w 3600 9 || { echo "another backup or restore is still running" >&2; exit 1; }
+exec 8> "$BACKUP_DIR/.lock"
+flock -w 3600 8 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 umask 077
 staging="$BACKUP_DIR/staging"

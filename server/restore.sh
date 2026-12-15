@@ -80,8 +80,8 @@ for arg in "$@"; do
 done
 ((yes)) || { echo "this replaces the stack's data; pass --yes" >&2; exit 1; }
 
-exec 9> "$BACKUP_DIR/.lock"
-flock -w 3600 9 || { echo "another backup or restore is still running" >&2; exit 1; }
+exec 8> "$BACKUP_DIR/.lock"
+flock -w 3600 8 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 snapshot="$wanted"
 [[ -n "$archive" ]] && snapshot="file"
