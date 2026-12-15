@@ -211,6 +211,16 @@ fi
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
+# The file server reads the communities from its own env file, as
+# buzz-server's apply_domains writes it; another server's backup brings
+# other ones. Idle between requests, it reads the file again when next
+# started.
+if [[ -f /etc/buzz-files/env && -n "${BUZZ_DOMAINS:-}" ]]; then
+  origins=""
+  for domain in $BUZZ_DOMAINS; do origins+="${origins:+,}https://$domain"; done
+  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$origins|" /etc/buzz-files/env
+  sudo systemctl try-restart buzz-files.service
+fi
 # mage, imagine and gpt-image come as releases that only buzz-server fetches; a new
 # server has none of those its restored agents need yet.
 if command -v buzz-server >/dev/null; then
