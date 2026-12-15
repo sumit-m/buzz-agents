@@ -40,23 +40,27 @@ pub struct Offer {
 pub async fn ask(config: &Config, preset: &Preset, model: Option<&str>) -> Result<Offer> {
     let store = preset.store(&config.homes);
     let cwd = store.join("ask");
-    let mut command = Command::new("runuser");
+    // Everything the harness gets goes in its environment, never its
+    // arguments: any user on the server can read a process's arguments, the
+    // sign-in tokens among them. `-m` keeps this environment as it is.
+    let mut command = Command::new("/usr/sbin/runuser");
     command
-        .args(["-u", &store_user(preset), "--", "env", "-i"])
-        .arg(format!("HOME={}", store.display()))
-        .arg(format!("USER={}", store_user(preset)))
-        .arg("LANG=C.UTF-8")
-        .arg(format!(
-            "BUZZ_ACP_AGENT_COMMAND={}",
-            preset.expand_in(preset.command, &store, &config.homes)
-        ));
+        .args(["-m", "-u", &store_user(preset), "--"])
+        .env_clear()
+        .env("HOME", &store)
+        .env("USER", store_user(preset))
+        .env("LANG", "C.UTF-8")
+        .env(
+            "BUZZ_ACP_AGENT_COMMAND",
+            preset.expand_in(preset.command, &store, &config.homes),
+        );
     for (var, value) in config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain(preset.env.iter().copied()) {
-        command.arg(format!("{var}={}", Preset::expand(value, &store)));
+        command.env(var, Preset::expand(value, &store));
     }
     for (var, file) in preset.copy {
         let text = std::fs::read_to_string(store.join(file))
             .with_context(|| format!("{} isn't signed in", preset.title))?;
-        command.arg(format!("{var}={}", text.trim()));
+        command.env(var, text.trim());
     }
     command
         .arg(&config.buzz_acp)

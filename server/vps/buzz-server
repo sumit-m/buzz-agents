@@ -1174,15 +1174,18 @@ signins() {
   echo "Agents: the web app, Agents > New agent > Server agent."
 }
 
-# The secrets only a password manager should keep, shown until `saved`.
+# The secrets only a password manager should keep, shown until `saved`, and
+# only to a terminal: the login message is saved where anyone on the server,
+# agents included, can read it, so there they are only named.
 to_save() {
-  local restic="$HOME/.config/buzz-server/restic-password" lines=()
+  local restic="$HOME/.config/buzz-server/restic-password" lines=() shown=0
+  [[ -t 1 ]] && shown=1
   if sudo test -f "$data_pass"; then
-    lines+=("  data volume passphrase:  $(sudo cat "$data_pass")"
+    lines+=("  data volume passphrase:  $( ((shown)) && sudo cat "$data_pass" || echo "(run buzz-server status to see it)")"
       "    (opens Buzz's data after each boot; without it, only the backups can bring it back)")
   fi
   if [[ -f "$restic" && ! -f "$restic-saved" ]]; then
-    lines+=("  restic password:         $(cat "$restic")" "    (reads the backups)")
+    lines+=("  restic password:         $( ((shown)) && cat "$restic" || echo "(run buzz-server status to see it)")" "    (reads the backups)")
   fi
   ((${#lines[@]})) || return 0
   echo "Save these in a password manager:"

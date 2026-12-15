@@ -24,10 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: buzz-agents
       # The buzz-* crates come from the sumit-m/buzz checkout beside it.
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: sumit-m/buzz
           path: buzz
       - run: rustup update stable --no-self-update && rustup default stable
