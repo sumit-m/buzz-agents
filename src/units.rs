@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::config::{parse_size, Config, DEFAULT_CONFIG};
+use crate::config::{parse_size, Agent, Config, DEFAULT_CONFIG};
 
 pub const ADMIN_GROUP: &str = "buzz-agents-admin";
 pub const TARGET: &str = "buzz-agents.target";
@@ -568,10 +568,22 @@ pub fn mark_updated(names: &[String]) -> Result<()> {
 }
 
 pub async fn status(config: &Config) -> Result<Vec<AgentStatus>> {
-    if config.agents.is_empty() {
+    statuses(config, &config.agents.iter().collect::<Vec<_>>()).await
+}
+
+/// One agent's status, asking systemd about its unit only.
+pub async fn agent_status(config: &Config, agent: &Agent) -> Result<AgentStatus> {
+    statuses(config, &[agent])
+        .await?
+        .pop()
+        .with_context(|| format!("{}: no unit status", agent.name))
+}
+
+async fn statuses(config: &Config, agents: &[&Agent]) -> Result<Vec<AgentStatus>> {
+    if agents.is_empty() {
         return Ok(Vec::new());
     }
-    let units: Vec<String> = config.agents.iter().map(|a| unit_name(&a.name)).collect();
+    let units: Vec<String> = agents.iter().map(|a| unit_name(&a.name)).collect();
     let output = Command::new("systemctl")
         .args(["show", "--timestamp=unix", "-p", SHOWN])
         .args(&units)
@@ -586,8 +598,7 @@ pub async fn status(config: &Config) -> Result<Vec<AgentStatus>> {
     }
     let blocks = parse_show(&String::from_utf8_lossy(&output.stdout));
     let updated = read_updated();
-    Ok(config
-        .agents
+    Ok(agents
         .iter()
         .zip(blocks)
         .map(|(agent, props)| AgentStatus {

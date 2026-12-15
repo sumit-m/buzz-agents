@@ -303,9 +303,16 @@ async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply
         .map_err(|_| Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "request too large"))?
         .to_bytes();
 
+    // The signature first: an unsigned request costs no config read.
+    let signer = signer(&host, &method, &target, &authorization, &body)?;
     let config = Config::load(config_path)?;
     let owner = admin::owner_of(&config, &host);
-    signed_by_owner(&owner, &host, &method, &target, &authorization, &body)?;
+    if signer != owner {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "Only the community's owner may do this",
+        ));
+    }
 
     let path = target.split('?').next().unwrap_or_default();
     if path.starts_with(admin::PREFIX) {
@@ -433,15 +440,14 @@ async fn agents(
 }
 
 /// The owner signed this exact request (NIP-98) in the last minute.
-fn signed_by_owner(
-    owner: &str,
+/// The key a request's NIP-98 header is signed with, for this exact request.
+fn signer(
     host: &str,
     method: &Method,
     target: &str,
     authorization: &str,
     body: &[u8],
-) -> Result<(), Refusal> {
-    let unauthorized = |why: String| Refusal::new(StatusCode::UNAUTHORIZED, why);
+) -> Result<String, Refusal> {
     let url = Url::parse(&format!("https://{host}{target}"))
         .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "bad URL"))?;
     let http_method = match *method {
@@ -450,15 +456,9 @@ fn signed_by_owner(
         _ => return Err(Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "GET or POST")),
     };
     let body = (*method == Method::POST).then_some(body);
-    let signer = verify_auth_header(authorization, &url, http_method, Timestamp::now(), body)
-        .map_err(|e| unauthorized(format!("signature: {e}")))?;
-    if signer.to_hex() != owner {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "Only the community's owner may do this",
-        ));
-    }
-    Ok(())
+    verify_auth_header(authorization, &url, http_method, Timestamp::now(), body)
+        .map(|signer| signer.to_hex())
+        .map_err(|e| Refusal::new(StatusCode::UNAUTHORIZED, format!("signature: {e}")))
 }
 
 /// `localhost:8443` for `wss://localhost:8443/`.
@@ -674,11 +674,7 @@ fn env_of<'a>(config: &'a Config, agent: &'a Agent, name: &str) -> Option<&'a st
 }
 
 async fn runtime(config: &Config, agent: &Agent) -> Result<Response<Full<Bytes>>, Refusal> {
-    let status = units::status(config)
-        .await?
-        .into_iter()
-        .find(|status| status.name == agent.name)
-        .ok_or_else(|| anyhow::anyhow!("{}: no unit status", agent.name))?;
+    let status = units::agent_status(config, agent).await?;
     let saved = Settings::of(config, agent)?;
     Ok(reply(
         StatusCode::OK,
