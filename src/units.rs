@@ -84,7 +84,8 @@ WantedBy={TARGET}
     )
 }
 
-/// What differs per agent: its user, home, key and memory ceiling.
+/// What differs per agent: its user, home, key, memory ceiling and its own
+/// instructions and settings.
 pub fn drop_in(config: &Config, agent: &crate::config::Agent) -> String {
     let user = config.user_for(agent);
     let mut text = format!(
@@ -94,11 +95,17 @@ User={user}
 Group={user}
 ReadWritePaths={home}
 LoadCredential={key}:{secrets}/{key}
+# Only its own instructions and settings: every agent's are in one folder.
+TemporaryFileSystem={instructions}:ro
+BindReadOnlyPaths=-{instructions_file} -{settings_file}
 ",
         name = agent.name,
         home = config.home_of(&user).display(),
         key = agent.key_name(),
         secrets = config.secrets.display(),
+        instructions = config.instructions.display(),
+        instructions_file = config.instructions_of(agent).display(),
+        settings_file = config.settings_of(agent).display(),
     );
     if let Some(max) = agent
         .memory_max
@@ -748,6 +755,11 @@ mod tests {
         assert!(text.contains("ReadWritePaths=/var/lib/buzz-agents/buzz-opus\n"));
         assert!(text.contains("LoadCredential=opus.key:/etc/buzz-agents/secrets/opus.key\n"));
         assert!(text.contains(&format!("MemoryMax={}\n", 3u64 << 30)));
+        assert!(text.contains(
+            "TemporaryFileSystem=/etc/buzz-agents/instructions:ro\n\
+             BindReadOnlyPaths=-/etc/buzz-agents/instructions/opus-c2.md \
+             -/etc/buzz-agents/instructions/opus-c2.settings.json\n"
+        ));
         let template = template(Path::new("/etc/buzz-agents/agents.toml"));
         assert!(template.contains("ExecStart=/opt/buzz-agents/bin/buzz-agents --config /etc/buzz-agents/agents.toml run %i\n"));
         assert!(template.contains("ProtectHome=yes\n"));

@@ -25,8 +25,9 @@
 # never change here. Owners come from names, not the snapshot's numbers
 # (IDs differ on a new machine): the Folders are the folder server's
 # (buzz-files:buzz-folders), the agents' files as `install` sets them.
-# --agents-later leaves the agents and the restored snapshot (in
-# BACKUP_DIR/restore) to the caller: the dashboard's restore job, as root.
+# --agents-later leaves the agents and the restored snapshot (in restic.sh's
+# work_dir: on the encrypted data volume) to the caller: the dashboard's
+# restore job, as root.
 #
 # On a new machine: point DNS at it, and stop the old server's agents first
 # if it still runs (two servers refreshing one harness login break it).
@@ -93,7 +94,7 @@ fi
 echo "snapshot $snapshot"
 
 # Read as root, so files keep their owners; removed the same way.
-restored="$BACKUP_DIR/restore"
+restored="$(work_dir)/restore"
 as_root() { docker run --rm -v "$restored:/restored" "$@"; }
 clear_restored() {
   [[ -d "$restored" ]] || return 0
@@ -156,6 +157,17 @@ if [[ "$(setting BUZZ_RELAY_PRIVATE_KEY <<< "$theirs")" != "$(setting BUZZ_RELAY
     POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD REDIS_PASSWORD
     BUZZ_S3_ACCESS_KEY BUZZ_S3_SECRET_KEY BUZZ_S3_BUCKET BUZZ_GIT_S3_BUCKET
     RELAY_OPERATOR_PUBKEYS RELAY_OPERATOR_API_ORIGIN)
+  # The scripts load .env as shell, so a value from another server must be
+  # plain: bare, or double-quoted with spaces; never `$`, backticks or other
+  # shell syntax.
+  plain='[A-Za-z0-9._:/@+=,%~-]'
+  for name in "${data_settings[@]}"; do
+    line="$(grep -m1 "^$name=" <<< "$theirs" || true)"
+    if [[ -n "$line" && ! "$line" =~ ^$name=($plain*|\"($plain| )*\")$ ]]; then
+      echo "the backup's $name is not a plain value; nothing was restored" >&2
+      exit 1
+    fi
+  done
   merged="$(mktemp "$config_dir/.env.XXXXXX")"
   cp "$env_file" "$merged"
   for name in "${data_settings[@]}"; do

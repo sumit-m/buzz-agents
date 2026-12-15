@@ -26,6 +26,23 @@ repo="$BACKUP_DIR/restic"
 password="$(dirname "$env_file")/restic-password"
 restic_cache="${XDG_CACHE_HOME:-$HOME/.cache}/buzz-restic"
 restic_image=buzz-backup:2
+# The encrypted data volume, where the server has one (buzz-server).
+data_mnt=/srv/buzz-data
+
+# Where a backup or restore holds data in the clear while it runs (the
+# database dump, a restored snapshot): on the data volume when there is one
+# (buzz-server makes the folder at each unlock), else beside the repository.
+work_dir() {
+  if mountpoint -q "$data_mnt"; then
+    [[ -d "$data_mnt/backup-work" && -w "$data_mnt/backup-work" ]] || {
+      echo "$data_mnt/backup-work is missing; run buzz-server unlock" >&2
+      return 1
+    }
+    echo "$data_mnt/backup-work"
+  else
+    echo "$BACKUP_DIR"
+  fi
+}
 
 restic_image() {
   docker image inspect "$restic_image" > /dev/null 2>&1 ||

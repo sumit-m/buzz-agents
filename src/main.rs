@@ -12,6 +12,7 @@ mod login_refresh;
 mod profiles;
 mod restore;
 mod run;
+mod safe_file;
 mod settings;
 mod task;
 mod units;

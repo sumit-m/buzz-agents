@@ -22,7 +22,7 @@ use toml_edit::{value, Item, Table};
 
 use crate::communities;
 use crate::config::{is_choice, parse_size, reserved, Config};
-use crate::dashboard::server::{read_json, write_json};
+use crate::dashboard::server::read_json;
 use crate::harnesses::{self, State};
 use crate::install;
 use crate::units::{self, ADMIN_GROUP, API_USER};
@@ -95,11 +95,14 @@ pub async fn run(config_path: &Path) -> Result<()> {
         Ok(found) => json!({ "id": id, "ok": found }),
         Err(e) => json!({ "id": id, "error": format!("{e:#}") }),
     };
-    write_json(Path::new(RESULT), &result, 0o640)?;
-    if let Some(api) = User::from_name(API_USER)? {
-        chown(RESULT, Some(api.uid), None)?;
-    }
-    Ok(())
+    let api = User::from_name(API_USER)?.map(|api| api.uid);
+    crate::safe_file::put(
+        Path::new(RESULT),
+        &serde_json::to_vec(&result)?,
+        api,
+        None,
+        0o640,
+    )
 }
 
 async fn handle(config_path: &Path, request: Request) -> Result<Value> {
@@ -400,10 +403,7 @@ pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<V
     ] {
         let _ = std::fs::remove_file(path);
     }
-    let workspace = config.workspace_for(&agent);
-    if workspace.exists() {
-        std::fs::remove_dir_all(&workspace)?;
-    }
+    remove_workspace(&config.home_for(&agent), &agent.name)?;
     let shared = config
         .agents
         .iter()
@@ -446,6 +446,32 @@ pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<V
     Ok(json!({ "copyLeft": shared }))
 }
 
+/// `<home>/workspaces/<name>`, removed through `workspaces` as opened, never
+/// a symlink the agent left in its place: a link at either name is removed
+/// or left, never followed.
+fn remove_workspace(home: &Path, name: &str) -> Result<()> {
+    use nix::errno::Errno;
+    use nix::fcntl::OFlag;
+    use std::os::fd::AsRawFd;
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let workspaces = home.join("workspaces");
+    let dir = match nix::fcntl::open(&workspaces, flags, nix::sys::stat::Mode::empty()) {
+        Ok(dir) => dir,
+        Err(Errno::ENOENT | Errno::ENOTDIR | Errno::ELOOP) => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("opening {}", workspaces.display())),
+    };
+    let path = Path::new("/proc/self/fd")
+        .join(dir.as_raw_fd().to_string())
+        .join(name);
+    let removed = match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => Err(e),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+        Ok(_) => std::fs::remove_file(&path),
+    };
+    removed.with_context(|| format!("removing {}", workspaces.join(name).display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +505,23 @@ mod tests {
         let read: Envelope = serde_json::from_str(&written).unwrap();
         assert!(matches!(read.request, Request::Delete { ref name } if name == "sonnet"));
         assert_ne!(request_id(), request_id(), "each request gets its own id");
+    }
+
+    /// An agent that made its `workspaces` a link elsewhere gets nothing
+    /// there deleted; its own workspace goes.
+    #[test]
+    fn a_linked_workspaces_folder_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("claude")).unwrap();
+        symlink(outside.path(), home.path().join("workspaces")).unwrap();
+        remove_workspace(home.path(), "claude").unwrap();
+        assert!(outside.path().join("claude").exists());
+
+        std::fs::remove_file(home.path().join("workspaces")).unwrap();
+        std::fs::create_dir_all(home.path().join("workspaces/claude/src")).unwrap();
+        remove_workspace(home.path(), "claude").unwrap();
+        assert!(!home.path().join("workspaces/claude").exists());
     }
 }

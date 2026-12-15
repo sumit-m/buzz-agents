@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
@@ -293,17 +293,13 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Never through a link: root reads and writes these in the API's folder.
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    serde_json::from_slice(&crate::safe_file::read(path).ok()?).ok()
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value)?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    crate::safe_file::put(path, &serde_json::to_vec(value)?, None, None, mode)
 }
 
 #[cfg(test)]

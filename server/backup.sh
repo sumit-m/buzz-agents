@@ -105,7 +105,7 @@ exec 8> "$BACKUP_DIR/.lock"
 flock -w 3600 8 || { echo "another backup or restore is still running" >&2; exit 1; }
 
 umask 077
-staging="$BACKUP_DIR/staging"
+staging="$(work_dir)/staging"
 rm -rf "$staging"
 mkdir -m 700 "$staging"
 trap 'rm -rf "$staging"' EXIT

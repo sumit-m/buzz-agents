@@ -66,8 +66,8 @@ impl Harness {
         }
     }
 
-    /// Coding harnesses ask before acting; buzz-acp has no one to ask, so any
-    /// mode that still asks leaves the agent silent.
+    /// Coding harnesses ask before acting. buzz-acp has no one to ask and
+    /// approves every request, so the mode decides only what is asked.
     fn takes_permission_mode(self) -> bool {
         matches!(
             self,
@@ -75,7 +75,8 @@ impl Harness {
         )
     }
 
-    /// Modes the agent gets when none is set: buzz-acp approves nothing.
+    /// Modes the agent gets when none is set. A mode the harness doesn't
+    /// offer leaves its own default, every request approved (buzz-acp warns).
     fn default_permission_mode(self) -> Option<&'static str> {
         match self {
             Harness::Claude => Some("auto"),

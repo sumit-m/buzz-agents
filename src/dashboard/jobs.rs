@@ -191,7 +191,14 @@ pub async fn run() -> Result<()> {
     }
     // Releases published while it ran show at once, not at the next check.
     if job == Job::Update {
-        let _ = std::fs::write(super::path(super::packages::CHECK_LATEST), b"");
+        let api = User::from_name(API_USER).ok().flatten().map(|api| api.uid);
+        let _ = crate::safe_file::put(
+            &super::path(super::packages::CHECK_LATEST),
+            b"",
+            api,
+            None,
+            0o644,
+        );
     }
     let _ = Command::new("systemctl")
         .args(["start", "--no-block", super::COLLECT_UNIT, super::FOLDER_ACCESS_UNIT])
@@ -262,7 +269,8 @@ async fn restore(
         // restore.sh runs as the admin user; the file stays on the data volume.
         let admin =
             User::from_name(&paths.admin)?.with_context(|| format!("no user {}", paths.admin))?;
-        chown(&upload, Some(admin.uid), Some(admin.gid)).context("handing the upload over")?;
+        crate::safe_file::own(&upload, Some(admin.uid), Some(admin.gid), None)
+            .context("handing the upload over")?;
     }
     let skip = usize::from(!safety);
     if safety {
@@ -297,7 +305,7 @@ async fn restore(
         .chain(["--yes", "--agents-later"])
         .collect();
     let restored = as_admin(paths, "restore.sh", &args, Path::new("/")).await;
-    let tree = paths.backup_dir.join("restore");
+    let tree = paths.work_dir().join("restore");
 
     status.step = 3 - skip;
     report(status)?;

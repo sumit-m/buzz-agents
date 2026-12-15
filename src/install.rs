@@ -147,8 +147,13 @@ pub fn agents(config: &Config, admins: Gid) -> Result<Vec<String>> {
         let keys = nostr::Keys::parse(&config.read_secret(&agent.key_name())?)
             .with_context(|| format!("key {}", agent.key_name()))?;
         let path = config.auth.join(format!("{}.pub", agent.key_stem()));
-        write(&path, &format!("{}\n", keys.public_key().to_hex()))?;
-        chown(&path, Some(Uid::from_raw(0)), Some(admins))?;
+        crate::safe_file::put(
+            &path,
+            format!("{}\n", keys.public_key().to_hex()).as_bytes(),
+            Some(Uid::from_raw(0)),
+            Some(admins),
+            0o644,
+        )?;
         // Where the store's folders are bound in.
         if let Some(preset) = agent.preset() {
             let user = User::from_name(&config.user_for(agent))?.context("created above")?;
@@ -230,15 +235,14 @@ fn owners_by_name(config: &Config, installed_config: &Path, admins: Gid, api: Ui
     ] {
         let Ok(entries) = std::fs::read_dir(dir) else { continue };
         for entry in entries {
-            let path = entry?.path();
-            if !path.is_file() {
+            let entry = entry?;
+            // The API owns `auth` and `instructions`: a link there is left.
+            if !entry.file_type()?.is_file() {
                 continue;
             }
+            let path = entry.path();
             let owner = if path.extension().is_some_and(|e| e == "pub") { root } else { owner };
-            chown(&path, Some(owner), Some(admins))?;
-            if let Some(mode) = mode {
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
-            }
+            crate::safe_file::own(&path, Some(owner), Some(admins), mode)?;
         }
     }
     Ok(())

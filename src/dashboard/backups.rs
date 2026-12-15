@@ -80,9 +80,24 @@ pub struct Paths {
     pub backup_dir: PathBuf,
 }
 
+/// The encrypted data volume, where the server has one (buzz-server).
+const DATA_MNT: &str = "/srv/buzz-data";
+
 impl Paths {
     pub fn repo(&self) -> PathBuf {
         self.backup_dir.join("restic")
+    }
+
+    /// Where backup.sh and restore.sh hold data in the clear while they run:
+    /// on the data volume when it is mounted (restic.sh `work_dir`).
+    pub fn work_dir(&self) -> PathBuf {
+        use std::os::unix::fs::MetadataExt;
+        let data = Path::new(DATA_MNT);
+        let dev = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
+        match (dev(data), data.parent().and_then(dev)) {
+            (Some(inside), Some(outside)) if inside != outside => data.join("backup-work"),
+            _ => self.backup_dir.clone(),
+        }
     }
 }
 
