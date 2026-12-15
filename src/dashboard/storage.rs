@@ -36,6 +36,7 @@ pub async fn du(path: &Path) -> u64 {
     let Ok(output) = Command::new("du")
         .args(["-sb", "-x"])
         .arg(path)
+        .kill_on_drop(true)
         .output()
         .await
     else {

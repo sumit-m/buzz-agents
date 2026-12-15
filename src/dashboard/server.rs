@@ -237,6 +237,7 @@ pub fn apt_check(text: &str) -> Option<(u32, u32)> {
 
 pub async fn updates() -> Option<(u32, u32)> {
     if let Ok(output) = Command::new("/usr/lib/update-notifier/apt-check")
+        .kill_on_drop(true)
         .output()
         .await
     {
@@ -247,6 +248,7 @@ pub async fn updates() -> Option<(u32, u32)> {
     // Without update-notifier: a simulated upgrade.
     let output = Command::new("apt-get")
         .args(["-s", "-o", "Debug::NoLocking=true", "upgrade"])
+        .kill_on_drop(true)
         .output()
         .await
         .ok()?;

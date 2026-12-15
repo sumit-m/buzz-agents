@@ -20,7 +20,10 @@ pub struct Database {
 impl Database {
     async fn psql(&self, user: &str, vars: &[(&str, &str)], sql: &str) -> Result<String> {
         let mut command = Command::new("docker");
-        command.args(["exec", "-i", &self.container, "psql", "-X", "-q", "-At"]);
+        // Killing `docker exec` leaves the query running in the container,
+        // so the server ends it within the collector's step limit.
+        command.args(["exec", "-i", "-e", "PGOPTIONS=-c statement_timeout=110s"]);
+        command.args([&self.container, "psql", "-X", "-q", "-At"]);
         command.args(["-v", "ON_ERROR_STOP=1", "-U", user, "-d", &self.name]);
         for (name, value) in vars {
             command.arg("-v").arg(format!("{name}={value}"));
@@ -29,6 +32,7 @@ impl Database {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("running docker exec psql")?;
         let mut stdin = child.stdin.take().context("psql stdin")?;

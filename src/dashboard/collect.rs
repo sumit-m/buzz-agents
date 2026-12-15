@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nix::unistd::{chown, Group, User};
@@ -32,6 +33,41 @@ const UPDATES_SECS: u64 = 3600;
 const SNAPSHOTS_SECS: u64 = 3600;
 const CERT_WARN_SECS: u64 = 14 * 86_400;
 pub const BACKUPS_OFF: &str = "backups off";
+/// What one run may spend on its slow steps. The unit stops a run after 5
+/// minutes, and a stopped run publishes nothing and saves no cache, so the
+/// same slow step would stop every run after it and every route would
+/// answer 503.
+const RUN_BUDGET: Duration = Duration::from_secs(4 * 60);
+/// The most one slow step may take.
+const STEP_LIMIT: Duration = Duration::from_secs(2 * 60);
+
+/// Time limits for a run's slow steps: each gets at most [`STEP_LIMIT`] and
+/// together they end within [`RUN_BUDGET`]. A step that runs out keeps what
+/// was known, and its time is stamped so it waits its usual interval.
+struct Budget(tokio::time::Instant);
+
+impl Budget {
+    fn new() -> Self {
+        Self(tokio::time::Instant::now() + RUN_BUDGET)
+    }
+
+    async fn run<T>(&self, step: &str, work: impl std::future::Future<Output = T>) -> Option<T> {
+        let left = self
+            .0
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(STEP_LIMIT);
+        match tokio::time::timeout(left, work).await {
+            Ok(done) => Some(done),
+            Err(_) => {
+                warn!(
+                    "{step}: no answer in {} s; keeping what was known",
+                    left.as_secs()
+                );
+                None
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -114,13 +150,17 @@ pub async fn collect(config: &Config) -> Result<()> {
     }
     let setup = setup()?;
     let at = now();
+    let budget = Budget::new();
     let mut cache: Cache = read_json(&super::path(CACHE)).unwrap_or_default();
     let mut stats = Stats {
         at,
         ..Stats::default()
     };
 
-    let containers = server::containers(PROJECT).await;
+    let containers = budget
+        .run("containers", server::containers(PROJECT))
+        .await
+        .unwrap_or_default();
     cache.cpu.push(server::cpu_sample(at, &containers)?);
     cache
         .cpu
@@ -131,7 +171,9 @@ pub async fn collect(config: &Config) -> Result<()> {
     stats.server.uptime_secs = server::uptime();
     stats.server.reboot_required = server::reboot_required();
     if at.saturating_sub(cache.updates_at) >= UPDATES_SECS {
-        cache.updates = server::updates().await;
+        if let Some(updates) = budget.run("updates", server::updates()).await {
+            cache.updates = updates;
+        }
         cache.updates_at = at;
     }
     stats.server.updates = cache.updates.map(|u| u.0);
@@ -147,23 +189,54 @@ pub async fn collect(config: &Config) -> Result<()> {
             .is_some_and(|(when, _)| at.saturating_sub(*when) < FIGURES_SECS);
         if !fresh {
             let agents = server_agents(config, host);
-            match setup.database.community(host, &agents, &bots).await {
-                Ok(figures) => {
+            match budget
+                .run("figures", setup.database.community(host, &agents, &bots))
+                .await
+            {
+                Some(Ok(figures)) => {
                     cache.figures.insert(host.clone(), (at, figures));
                 }
-                Err(e) => errors.entry(host.clone()).or_default().push(format!("{e:#}")),
+                Some(Err(e)) => errors
+                    .entry(host.clone())
+                    .or_default()
+                    .push(format!("{e:#}")),
+                None => errors
+                    .entry(host.clone())
+                    .or_default()
+                    .push("the database did not answer in time".into()),
             }
-            if let Err(e) = refresh_turns(config, &setup, host, &mut cache, at).await {
-                errors.entry(host.clone()).or_default().push(format!("usage: {e:#}"));
+            match budget
+                .run("usage", refresh_turns(config, &setup, host, &mut cache, at))
+                .await
+            {
+                Some(Ok(())) => {}
+                Some(Err(e)) => errors
+                    .entry(host.clone())
+                    .or_default()
+                    .push(format!("usage: {e:#}")),
+                None => errors
+                    .entry(host.clone())
+                    .or_default()
+                    .push("usage: the database did not answer in time".into()),
             }
         }
     }
 
     if at.saturating_sub(cache.storage.at) >= STORAGE_SECS {
-        refresh_storage(config, &setup, &hosts, &mut cache).await;
+        let done = budget
+            .run(
+                "storage",
+                refresh_storage(config, &setup, &hosts, &mut cache),
+            )
+            .await;
+        if done.is_none() {
+            cache.storage.at = at;
+        }
     }
     if at.saturating_sub(cache.certs_at) >= STORAGE_SECS {
-        cache.certs = certificates().await;
+        if let Some(certs) = budget.run("certificates", certificates()).await {
+            cache.certs = certs;
+        }
         cache.certs_at = at;
     }
     stats.storage = cache.storage.clone();
@@ -181,7 +254,10 @@ pub async fn collect(config: &Config) -> Result<()> {
         && (asked.exists() || at.saturating_sub(cache.latest_at) >= packages::LATEST_SECS)
     {
         let _ = std::fs::remove_file(&asked);
-        let latest = packages::latest().await;
+        let latest = budget
+            .run("releases", packages::latest())
+            .await
+            .unwrap_or_default();
         if !latest.is_empty() {
             cache.latest = latest;
         }
@@ -192,7 +268,7 @@ pub async fn collect(config: &Config) -> Result<()> {
         (cache.latest_at > 0).then_some(cache.latest_at),
     );
 
-    stats.backups = read_backups(&setup.paths, &mut cache, at).await;
+    stats.backups = read_backups(&setup.paths, &mut cache, at, &budget).await;
     super::jobs::settle_dead_job().await;
 
     let status = units::status(config).await.unwrap_or_default();
@@ -223,6 +299,7 @@ pub async fn collect(config: &Config) -> Result<()> {
     let cache_path = super::path(CACHE);
     std::fs::create_dir_all(cache_path.parent().context("cache dir")?)?;
     write_json(&cache_path, &cache, 0o600)?;
+    stats.at = now();
     publish(&stats)
 }
 
@@ -442,7 +519,7 @@ fn attention(stats: &Stats, community: &Community, at: u64) -> Vec<String> {
     reasons
 }
 
-async fn read_backups(paths: &Paths, cache: &mut Cache, at: u64) -> Backups {
+async fn read_backups(paths: &Paths, cache: &mut Cache, at: u64, budget: &Budget) -> Backups {
     let repo = paths.repo();
     if !repo.join("config").exists() {
         cache.snapshots.clear();
@@ -452,13 +529,17 @@ async fn read_backups(paths: &Paths, cache: &mut Cache, at: u64) -> Backups {
         && (changed != cache.snapshots_seen
             || at.saturating_sub(cache.snapshots_at) >= SNAPSHOTS_SECS)
     {
-        match backups::snapshots(paths).await {
-            Ok(found) => {
+        match budget.run("snapshots", backups::snapshots(paths)).await {
+            Some(Ok(found)) => {
                 cache.snapshots = found;
                 cache.snapshots_seen = changed;
                 cache.snapshots_at = at;
             }
-            Err(e) => warn!("snapshots: {e:#}"),
+            Some(Err(e)) => warn!("snapshots: {e:#}"),
+            None => {
+                cache.snapshots_seen = changed;
+                cache.snapshots_at = at;
+            }
         }
     }
     let service = backups::show(
@@ -549,7 +630,7 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
     parts.insert("workspaces".to_string(), storage::du(&config.homes).await);
     // Backups on the main disk count against it; on their own volume they
     // show in the backup section.
-    let same_disk = server::df(&setup.paths.backup_dir).await == server::df(Path::new("/")).await;
+    let same_disk = same_device(&setup.paths.backup_dir, Path::new("/"));
     parts.insert(
         "backups".to_string(),
         if same_disk {
@@ -570,6 +651,16 @@ async fn refresh_storage(config: &Config, setup: &Setup, hosts: &[String], cache
         history,
         at,
     };
+}
+
+/// Whether two paths are on one filesystem. Device ids, not `df` figures,
+/// which any write between two readings changes.
+fn same_device(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev(),
+        _ => false,
+    }
 }
 
 /// `du -sb` lines run in a container on a volume: (path, bytes).
@@ -644,5 +735,17 @@ mod tests {
         let env = parse_env("# comment\nBACKUP_DIR=/mnt/backup/buzz\nPOSTGRES_USER=\"buzz\"\n");
         assert_eq!(env["BACKUP_DIR"], "/mnt/backup/buzz");
         assert_eq!(env["POSTGRES_USER"], "buzz");
+    }
+
+    /// Once the run's budget is spent, a step that hangs gives up at once,
+    /// so the run still publishes before the unit stops it.
+    #[tokio::test]
+    async fn a_spent_budget_skips_a_hanging_step() {
+        let spent = Budget(tokio::time::Instant::now());
+        assert_eq!(
+            spent.run("hangs", std::future::pending::<u32>()).await,
+            None
+        );
+        assert_eq!(Budget::new().run("quick", async { 7 }).await, Some(7));
     }
 }
