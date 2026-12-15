@@ -393,7 +393,13 @@ bind_data() {
     fi
     sudo mount --bind "$inside" "$path"
   done
-  # Where backup.sh and restore.sh hold data in the clear while they run.
+  backup_work
+}
+
+# Where backup.sh and restore.sh hold data in the clear while they run: on
+# the volume, the admin's own. Also made on update, for a server set up
+# before it existed.
+backup_work() {
   sudo install -d -o "$USER" -g "$USER" -m 700 "$data_mnt/backup-work"
 }
 
@@ -760,9 +766,13 @@ update() {
   # The installed harnesses: theirs to their latest (mage, imagine and
   # gpt-image from the releases fetched above).
   harness update
+  # As root: the service's unit and sandbox come with the release too.
   if [[ "$changed" == *" buzz-web "* ]]; then
-    (cd "$src/buzz-web" && FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" deploy/files/install.sh | tail -1)
+    (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="$(origins)" \
+      FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" \
+      deploy/files/install.sh --system | tail -1)
   fi
+  unlocked && backup_work
   applied
   "$agents_bin" status
 }
