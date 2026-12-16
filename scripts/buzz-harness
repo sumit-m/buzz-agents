@@ -26,17 +26,17 @@ set -euo pipefail
 opt=/opt/buzz-agents
 agents="$opt/bin/buzz-agents"
 NODE_VERSION="${NODE_VERSION:-24.18.0}"
-# 0.95 and later speak the final ACP v2, whose initialize buzz-acp's doesn't
-# match yet.
-CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.94.0}"
+# 0.95 and later refuse buzz-acp's draft-v2 initialize; buzz-acp then asks
+# for v1, which they still speak.
+CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.118.0}"
 # The Codex ACP adapter, and the Codex CLI raised past the adapter's own
 # pin with npm overrides (new models arrive with Codex: gpt-6.3-astra first
 # in 0.177).
-CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.14.0}"
-CODEX_VERSION="${CODEX_VERSION:-0.177.3}"
+CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.16.0}"
+CODEX_VERSION="${CODEX_VERSION:-0.178.0}"
 # Claude Code itself (the SDK's platform binary), raised past the adapter's
 # own pin with npm overrides.
-CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.336}"
+CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.348}"
 harnesses=(claude codex grok opencode mage imagine gpt-image)
 folders_root=/srv/buzz-folders
 # Codex agents may write Folders from inside Codex's sandbox (buzz-agents
@@ -45,7 +45,7 @@ folders_root=/srv/buzz-folders
 # missing, mkdirs a mount point for it, which fails in the root agents can't
 # write; empty ones made here are mounted over instead. The list is Codex's
 # PROTECTED_METADATA_PATH_NAMES (codex-rs/protocol/src/permissions.rs) as of
-# Codex 0.177.3: recheck it whenever a newer Codex is
+# Codex 0.178.0: recheck it whenever a newer Codex is
 # installed. A missing name sends every Folder write to Codex's reviewer.
 codex_protected=(.git .agents .codex .aws)
 
