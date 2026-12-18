@@ -308,7 +308,7 @@ old_relays() {
 }
 
 # Space freed inside the data volume back to the disk now, not at the weekly
-# fstrim.
+# fstrim (`host`).
 trim_data() {
   if has_volume && unlocked; then sudo fstrim "$data_mnt" >/dev/null 2>&1 || true; fi
 }
@@ -707,6 +707,32 @@ rerun_if_new() {
   fi
 }
 
+# Host settings setup and every update keep current (idempotent, quiet
+# when nothing changes):
+#   - a serial console login that can't open its port (no terminal behind
+#     ttyS0, as on Euronodes) fails and restarts every ten seconds, about
+#     40,000 journal lines a day: turned off there; a working one stays;
+#   - the weekly fstrim also trims the data volume, which isn't in fstab
+#     (fstrim.service reads fstab only), so space freed inside it goes back
+#     to the disk.
+host() {
+  if systemctl list-unit-files serial-getty@.service >/dev/null 2>&1 &&
+    [[ "$(systemctl is-enabled serial-getty@ttyS0.service 2>/dev/null)" != masked ]] &&
+    ! sudo stty -F /dev/ttyS0 >/dev/null 2>&1; then
+    sudo systemctl mask --now serial-getty@ttyS0.service >/dev/null 2>&1
+    log "serial console login turned off (ttyS0 has no terminal)"
+  fi
+  local trim=/etc/systemd/system/fstrim.service.d/buzz-data.conf
+  local want="[Service]
+ExecStartPost=-/sbin/fstrim --verbose $data_mnt"
+  if [[ "$(sudo cat "$trim" 2>/dev/null)" != "$want" ]]; then
+    sudo install -d /etc/systemd/system/fstrim.service.d
+    printf '%s\n' "$want" | sudo tee "$trim" >/dev/null
+    sudo systemctl daemon-reload
+    log "weekly fstrim covers the data volume"
+  fi
+}
+
 setup() {
   load_setup
   local step
@@ -716,7 +742,7 @@ setup() {
     changed="$(fetch)"
     rerun_if_new "$changed" setup
   fi
-  for step in volume image dns env_file stack agents fileserver timers backups; do
+  for step in host volume image dns env_file stack agents fileserver timers backups; do
     mark "$step"
     "$step"
   done
@@ -746,6 +772,7 @@ update() {
     rerun_if_new "$changed" update
     changed=" $changed "
   fi
+  host
   [[ "$changed" == "  " ]] && { log "every repository is at its latest release"; return; }
   log "changed:$changed"
   if [[ "$changed" == *" buzz "* ]]; then

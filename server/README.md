@@ -61,8 +61,11 @@ from a dev machine.
    `ufw` for 22, 80 and 443; no public IPv6; unattended security updates
    rebooting at 04:30 UTC; Docker; nak; 4 GB of swap; the journald cap; UTC;
    an empty second disk as `/mnt/backup`), then starts `buzz-setup.service`,
-   which runs `buzz-server setup` until it's done: the latest releases
-   (checked against their SHA256SUMS), the encrypted data volume (below),
+   which runs `buzz-server setup` until it's done: host settings (a serial
+   console login that can't open its port turned off, the data volume added
+   to the weekly fstrim; every update keeps them current), the latest
+   releases (checked against their SHA256SUMS), the encrypted data volume
+   (below),
    the relay image, a wait for the
    domain to point here, the server `.env` (secrets made here), the stack and
    Let's Encrypt, buzz-agents with no agents and no harnesses
