@@ -403,6 +403,7 @@ pub async fn delete(config_path: &Path, config: &Config, name: &str) -> Result<V
     ] {
         let _ = std::fs::remove_file(path);
     }
+    crate::respond_to::forget(Path::new(crate::respond_to::ROOT), config, &agent);
     remove_workspace(&config.home_for(&agent), &agent.name)?;
     let shared = config
         .agents

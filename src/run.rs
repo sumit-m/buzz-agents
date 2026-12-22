@@ -125,6 +125,8 @@ fn command(
         .env("BUZZ_FOLDERS", &config.folders)
         .env("BUZZ_FOLDERS_ROOT", crate::folders::root())
         .env("BUZZ_ACP_AGENT_OWNER", &config.owner)
+        // Who the owner's other agents take instructions from.
+        .env("BUZZ_ACP_PEER_RESPOND_TO", crate::respond_to::ROOT)
         .env("BUZZ_ACP_AGENT_COMMAND", agent_command)
         // Its name in chat: harnesses strip `@name` from prompts, and
         // buzz-acp signs git commits with it.

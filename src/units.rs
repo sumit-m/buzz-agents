@@ -118,16 +118,19 @@ BindReadOnlyPaths=-{instructions_file} -{settings_file}
             parse_size(max).expect("validated")
         ));
     }
+    text.push_str(&format!(
+        "ExecStartPre=+{BIN} --config {config} hand-over {name}\n",
+        config = default_config_path().display(),
+        name = agent.name,
+    ));
     // The harness's sign-in, from its store: copied in as root before each
     // start, its rewritten folders bound in (crate::harnesses).
     if let Some(preset) = agent.preset() {
         let store = preset.store(&config.homes);
         let home = config.home_of(&user);
         text.push_str(&format!(
-            "SupplementaryGroups={group}\nExecStartPre=+{BIN} --config {config} hand-over {name}\n",
+            "SupplementaryGroups={group}\n",
             group = crate::harnesses::store_user(preset),
-            config = default_config_path().display(),
-            name = agent.name,
         ));
         for dir in preset.shared {
             text.push_str(&format!(

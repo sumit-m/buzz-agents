@@ -10,6 +10,7 @@ mod harnesses;
 mod install;
 mod login_refresh;
 mod profiles;
+mod respond_to;
 mod restore;
 mod run;
 mod safe_file;
@@ -17,7 +18,7 @@ mod settings;
 mod task;
 mod units;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -86,8 +87,8 @@ enum Cmd {
         #[arg(long)]
         admin: Option<String>,
     },
-    /// Copy a harness's sign-in into the agent's home (root, what its unit
-    /// runs before each start).
+    /// Copy a harness's sign-in into the agent's home and record who may
+    /// instruct it (root, what its unit runs before each start).
     HandOver { name: String },
     /// Refresh the Codex sign-in ahead of expiry and hand it to every Codex
     /// agent (root; what its daily timer runs). `--force` refreshes now;
@@ -200,7 +201,10 @@ async fn main() -> Result<()> {
         }
         Cmd::Api { socket } => api::serve(path, socket).await,
         Cmd::Check => check(&config),
-        Cmd::HandOver { name } => hand_over::hand_over(&config, &name),
+        Cmd::HandOver { name } => {
+            respond_to::record(Path::new(respond_to::ROOT), &config, config.agent(&name)?)?;
+            hand_over::hand_over(&config, &name)
+        }
         Cmd::RefreshLogins { timer: Some(state), .. } => login_refresh::timer(state == "on"),
         Cmd::RefreshLogins { force, .. } => login_refresh::run(&config, force),
         Cmd::Task => task::run(&path).await,

@@ -90,6 +90,7 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/auth/` | buzz-agents-api:admins `2775` | public: each key's public key (`<key>.pub`, from install), the owner's attestation (`<key>.tag`), and `<agent>.disabled` for an agent disabled in the web app |
 | `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env`. Also its settings from the web app (`<agent>.settings.json`): who can send instructions, conversation context, parallel turns and effort, which `run` passes over `env` and `effort` |
 | `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`, `/server-admin/*`) |
+| `/run/buzz-agents/respond-to/` | root `0755` | public: who each agent takes instructions from (`<pubkey>/<agent>`), recorded before each start. An agent set to Only me ignores the owner's agents that aren't set to it too, or have no record |
 | `/run/buzz-admin/` | root:buzz-agents-api `0750` | the dashboard's metrics (`stats.json`), a job's progress (`job-status.json`) and a download's pipe |
 | `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`), the job the API asked for (`job.json`), and the task's request and answer (`task.json`, `task-result.json`) |
 | `/var/cache/buzz-admin/` | root `0700` | the collector's own state (CPU samples, slower figures) |
