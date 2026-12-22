@@ -4,8 +4,8 @@
 #   - every stack container is running, and healthy where it has a check;
 #   - every agent meant to run is running (`buzz-agents status`; not one
 #     disabled, not added in the web app yet or whose harness isn't signed in);
-#   - the file server's and the agents API's sockets listen, and none of the
-#     server's own units (file server, API, tasks, backup, dashboard
+#   - the file server's, the task boards' and the agents API's sockets
+#     listen, and none of the server's own units (file server, boards, API, tasks, backup, dashboard
 #     collector, Folder access, login refresh) has failed;
 #   - disk use of the filesystems holding $HOME, the backups and Docker
 #     (and a server's data volume):
@@ -124,11 +124,11 @@ fi
 
 # Socket-activated units idle between requests, so their sockets are what
 # must be up; a service that failed stays failed until it runs again.
-for unit in buzz-files.socket buzz-agents-api.socket; do
+for unit in buzz-files.socket buzz-board.socket buzz-agents-api.socket; do
   [[ "$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" == loaded ]] || continue
   systemctl is-active --quiet "$unit" || problems+=("$unit is $(systemctl is-active "$unit")")
 done
-for unit in buzz-files buzz-agents-api buzz-agents-task buzz-backup buzz-admin-collect \
+for unit in buzz-files buzz-board buzz-agents-api buzz-agents-task buzz-backup buzz-admin-collect \
   buzz-folder-access buzz-agents-refresh-logins; do
   systemctl is-failed --quiet "$unit.service" 2>/dev/null && problems+=("$unit.service failed")
 done

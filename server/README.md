@@ -8,6 +8,7 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 | Relay, Postgres, Redis, MinIO, Caddy | sumit-m/buzz `deploy/compose/` | Docker compose project `buzz-prod` |
 | Web client (static files, Caddyfile) | buzz-web `deploy/`, `web/dist` | Caddy, same origin as the relay |
 | Agents | this repo | systemd (`../systemd`) |
+| Task boards, and the agents' command for them | sumit-m/buzz-board `server/` | systemd (`server/deploy/install.sh`) |
 | Backups, cleanup, health | this folder | systemd timers |
 
 ## Set up
@@ -31,7 +32,7 @@ files run on a dev machine (WSL, `tls internal`) and on the server.
 ## A new VPS, from GitHub
 
 Every build comes from the latest GitHub release of its repositories
-(sumit-m: buzz, buzz-web, buzz-agents; mage-agent and grok-imagine-agent only
+(sumit-m: buzz, buzz-web, buzz-agents, buzz-board; mage-agent and grok-imagine-agent only
 once their harness is installed; an agent's release carries its CLI, built from mage-cli or grok-imagine-cli,
 whose release workflow rebuilds the agent through the `RELEASE_TOKEN`
 secret: a fine-grained token, Contents read and write on those four
@@ -105,7 +106,7 @@ another server used is refused while it still holds that server's
 backups (`buzz-server wipe` on that server deletes them).
 
 **The data volume:** everything Buzz keeps (Docker's data with the stack's
-volumes, the agents' homes, keys and harness logins, Folders, the
+volumes, the agents' homes, keys and harness logins, Folders, task boards, the
 Dashboard's state, the file server's clones, the server `.env` and the restic
 password) is on one LUKS2 volume, a sparse file
 (`/var/lib/buzz-server/data.img`, sized to the disk's free space less
@@ -129,7 +130,8 @@ owned by the server's owner. Point the new domain's DNS here, then
 creates it on the relay with the operator key made at setup); add it in the
 app (Add a community; you're already its owner), then create its agents
 there (Agents → New agent). `buzz-server community remove <domain>` deletes
-one for good (messages, members, media, repositories, Folders, its agents),
+one for good (messages, members, media, repositories, Folders, task boards,
+its agents),
 after you type its domain. The relay keeps the deleted community's row,
 renamed `deleted-<id>.invalid`, so the domain is free again for a new, empty
 community (`community add`). Each step is retried, and the
@@ -196,8 +198,8 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `up.sh <compose args>` | `docker compose` with the relay stack, the web client's Caddy and [compose.server.yml](compose.server.yml) (fork image, media GC on, container logs capped at 5 × 10 MB) |
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh [--build]` | Pulls the latest relay release's image (as `buzz-server update` does), or with `--build` builds one from the checkout; switches `BUZZ_IMAGE` and the stack to it, removes the image it replaced, then prunes dangling images and week-old build cache (never volumes) |
-| `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents (`/etc/buzz-agents`: config, keys, attestations, settings, instructions, disabled marks) with each harness's login (not the harness, not agent homes), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
-| `restore.sh <snapshot>\|--file <backup.tar> --yes` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) or a downloaded backup (`--file`, from any server), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, a missing harness they use installed, none uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`; their ACLs (user numbers) are never restored, `buzz-agents folder-access` grants them again from the restored channel members. Another server's backup (its relay key differs) brings the settings its data needs into `~/.config/buzz-server/.env` (relay key, database, Redis and storage passwords, domains, owner and operator keys) and its operator key, keeping this machine's own (`BACKUP_DIR`, `BUZZ_IMAGE`, ports, web paths); the restic password and the data volume's passphrase are never in a backup and never change (on a new machine: point DNS at it, and stop the old server's agents first) |
+| `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents (`/etc/buzz-agents`: config, keys, attestations, settings, instructions, disabled marks) with each harness's login (not the harness, not agent homes), Folders with their list, and the task boards (SQLite databases in both copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
+| `restore.sh <snapshot>\|--file <backup.tar> --yes` | Replaces the stack's data, Folders and task boards with a snapshot (`latest`, an ID or a date) or a downloaded backup (`--file`, from any server), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, a missing harness they use installed, none uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`; their ACLs (user numbers) are never restored, `buzz-agents folder-access` grants them again from the restored channel members. Another server's backup (its relay key differs) brings the settings its data needs into `~/.config/buzz-server/.env` (relay key, database, Redis and storage passwords, domains, owner and operator keys) and its operator key, keeping this machine's own (`BACKUP_DIR`, `BUZZ_IMAGE`, ports, web paths); the restic password and the data volume's passphrase are never in a backup and never change (on a new machine: point DNS at it, and stop the old server's agents first) |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh` | Every 15 minutes: each community's relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). When the findings change (a problem starts, or clears), the status bot DMs the owner in the home community; nothing while all is well. Sizes are on the Dashboard |

@@ -6,16 +6,16 @@
 # A server takes each repository's latest release (server/vps/buzz-server).
 # Needs only gh, signed in as the repositories' owner; push first.
 #
-#   server/release.sh [repo...]   (default: the six a server takes; a CLI
+#   server/release.sh [repo...]   (default: the seven a server takes; a CLI
 #                                 is rebuilt with its agent)
 set -euo pipefail
 
 owner="${BUZZ_GITHUB_OWNER:-sumit-m}"
 repos=("$@")
-((${#repos[@]})) || repos=(buzz buzz-web buzz-agents mage-agent grok-imagine-agent gpt-image-agent)
+((${#repos[@]})) || repos=(buzz-board buzz buzz-web buzz-agents mage-agent grok-imagine-agent gpt-image-agent)
 stamp="$(date -u +%Y.%m.%d-%H%M)"
 declare -A prefix=(
-  [buzz]=relay [buzz-web]=web [buzz-agents]=agents
+  [buzz]=relay [buzz-web]=web [buzz-agents]=agents [buzz-board]=board
   [mage-agent]=mage [grok-imagine-agent]=imagine [gpt-image-agent]=gpt-image
   [mage-cli]=mage-cli [grok-imagine-cli]=imagine-cli [gpt-image-cli]=gpt-image-cli
 )
@@ -28,4 +28,4 @@ for repo in "${repos[@]}"; do
   gh api "repos/$owner/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" >/dev/null
   echo "release: $owner/$repo $tag at ${sha:0:10} ($branch)"
 done
-echo "release: follow them with: gh run list -R $owner/<repo> -w Release (buzz, buzz-web: 'Server release')"
+echo "release: follow them with: gh run list -R $owner/<repo> -w Release (buzz, buzz-web, buzz-board: 'Server release')"

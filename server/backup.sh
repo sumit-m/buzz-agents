@@ -18,6 +18,8 @@
 #                            as /staging/sqlite/srv/buzz-folders/<path>,
 #                            copied with sqlite3 .backup, the live file left out
 #   /var/lib/buzz-folders    the Folders list
+#   /var/lib/buzz-board/boards  the members' task boards, their databases
+#                            copied as the Folders' are
 # Redis is left out: it holds only presence, rate limits and caches.
 # Agent homes are left out: temporary data (workspaces are clones).
 #
@@ -52,6 +54,7 @@ up="$here/up.sh"
 project=buzz-prod
 folders=/srv/buzz-folders
 folder_list=/var/lib/buzz-folders
+boards=/var/lib/buzz-board/boards
 config_dir="$(dirname "$env_file")"
 
 init() {
@@ -132,7 +135,7 @@ for name in minio git caddy; do
   mounts+=(-v "$(stack_volume "$name"):/volumes/$name:ro")
   paths+=("/volumes/$name")
 done
-for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list"; do
+for dir in "$config_dir" /etc/buzz-agents "$folders" "$folder_list" "$boards"; do
   [[ -d "$dir" ]] || continue
   mounts+=(-v "$dir:$dir:ro")
   paths+=("$dir")
@@ -146,16 +149,21 @@ for id in $("$agents_bin" harness list 2>/dev/null | cut -f1); do
   done < <("$agents_bin" harness logins "$id" 2>/dev/null || true)
 done
 
-if [[ -d "$folders" ]]; then
-  echo "folders: databases"
+# Where databases may be in use, so each is copied by sqlite.
+live=()
+for dir in "$folders" "$boards"; do [[ -d "$dir" ]] && live+=("$dir"); done
+if ((${#live[@]})); then
+  echo "folders and boards: databases"
   restic_image
   # As root, so sqlite can read a database in WAL mode (it may make the
   # -shm file, with the database's owner). Each copy keeps its database's
   # owner and mode; the folders holding them are the admin user's, who
   # removes them. A file that isn't a database is copied as it is.
-  docker run --rm -v "$folders:$folders" -v "$staging:/staging" \
-    -e owner="$(id -u):$(id -g)" -e folders="$folders" "$restic_image" sh -euc '
-      find "$folders" -type f \( -iname "*.db" -o -iname "*.sqlite" -o -iname "*.sqlite3" \) |
+  binds=()
+  for dir in "${live[@]}"; do binds+=(-v "$dir:$dir"); done
+  docker run --rm "${binds[@]}" -v "$staging:/staging" \
+    -e owner="$(id -u):$(id -g)" "$restic_image" sh -euc '
+      find "$@" -type f \( -iname "*.db" -o -iname "*.sqlite" -o -iname "*.sqlite3" \) |
         while IFS= read -r db; do
           copy="/staging/sqlite$db"
           mkdir -p "$(dirname "$copy")"
@@ -163,13 +171,18 @@ if [[ -d "$folders" ]]; then
           chown "$(stat -c %u:%g "$db")" "$copy"
           chmod "$(stat -c %a "$db")" "$copy"
         done
-      [ ! -d /staging/sqlite ] || find /staging/sqlite -type d -exec chown "$owner" {} +'
+      [ ! -d /staging/sqlite ] || find /staging/sqlite -type d -exec chown "$owner" {} +' copy "${live[@]}"
 fi
+excludes=()
+for dir in "${live[@]}"; do
+  for name in db sqlite sqlite3; do
+    excludes+=(--iexclude "$dir/**/*.$name" --iexclude "$dir/**/*.$name-*")
+  done
+done
 
 echo "restic backup"
 restic_run "${mounts[@]}" -- backup "${tags[@]}" \
-  --iexclude "$folders/**/*.db" --iexclude "$folders/**/*.sqlite" --iexclude "$folders/**/*.sqlite3" \
-  --iexclude "$folders/**/*.db-*" --iexclude "$folders/**/*.sqlite-*" --iexclude "$folders/**/*.sqlite3-*" \
+  "${excludes[@]}" \
   --exclude "$folders/**/.buzz-upload-*" --exclude "$folders/**/.upload-*.tmp" \
   --exclude "$folder_list/*.tmp" \
   --exclude "$password" --exclude "$config_dir/restic-password-saved" \
