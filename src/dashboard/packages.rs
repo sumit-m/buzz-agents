@@ -21,11 +21,10 @@ pub const CHECK_LATEST: &str = "/var/lib/buzz-admin/check-latest";
 
 /// (package, repository, harness): the harness is set for a media agent,
 /// shown as not installed until its sign-in store exists.
-const PACKAGES: [(&str, &str, Option<&str>); 7] = [
+const PACKAGES: [(&str, &str, Option<&str>); 6] = [
     ("relay", "buzz", None),
     ("web", "buzz-web", None),
     ("agents", "buzz-agents", None),
-    ("board", "buzz-board", None),
     ("mage", "mage-agent", Some("mage")),
     ("imagine", "grok-imagine-agent", Some("imagine")),
     ("gpt-image", "gpt-image-agent", Some("gpt-image")),
@@ -164,7 +163,7 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        assert_eq!(packages.rows.len(), 7);
+        assert_eq!(packages.rows.len(), 6);
         assert_eq!(packages.checked, Some(5));
         assert_eq!(
             row("relay").installed.as_deref(),

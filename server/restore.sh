@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Restores the Buzz server from a backup.sh snapshot. This REPLACES the
 # stack's data (the relay database, media, git data, Caddy's certificates),
-# the Folders with their list, the task boards, and the agents: they come
-# back as the snapshot had them, and agents made since are deleted
-# (buzz-agents restore-agents, as root through sudo; it changes only the
-# harnesses that differ and keeps a staying harness's newer login).
+# the Folders with their list, and the agents: they come back as the
+# snapshot had them, and agents made since are deleted (buzz-agents
+# restore-agents, as root through sudo; it changes only the harnesses that
+# differ and keeps a staying harness's newer login).
 #
 #   server/restore.sh <snapshot> --yes [--agents-later]
 #   server/restore.sh --file <backup.tar> --yes [--agents-later]
@@ -24,8 +24,7 @@
 # password and the data volume's passphrase are never in a backup and
 # never change here. Owners come from names, not the snapshot's numbers
 # (IDs differ on a new machine): the Folders are the folder server's
-# (buzz-files:buzz-folders), the boards the board service's (buzz-board),
-# the agents' files as `install` sets them.
+# (buzz-files:buzz-folders), the agents' files as `install` sets them.
 # --agents-later leaves the agents and the restored snapshot (in restic.sh's
 # work_dir: on the encrypted data volume) to the caller: the dashboard's
 # restore job, as root.
@@ -56,7 +55,6 @@ up="$here/up.sh"
 project=buzz-prod
 folders=/srv/buzz-folders
 folder_list=/var/lib/buzz-folders
-boards=/var/lib/buzz-board/boards
 config_dir="$(dirname "$env_file")"
 
 # The stack's named volume; never let `docker run -v` make an empty one.
@@ -230,35 +228,18 @@ if [[ -d "$restored$folders" ]]; then
     find "$folders" -type f -exec chmod g+rw {} +'
 fi
 
-if [[ -d "$restored$boards" ]] && id -u buzz-board >/dev/null 2>&1; then
-  echo "task boards"
-  # It keeps the boards it has open.
-  sudo systemctl stop buzz-board.service
-  put_back "$boards" "$boards" --replace
-  put_files "/staging/sqlite$boards" "$boards"
-  # Their owners' alone: the service's user's, closed to everyone else.
-  as_root -v "$boards:$boards" -e owner="$(id -u buzz-board):$(id -g buzz-board)" -e boards="$boards" \
-    "$restic_image" sh -euc '
-      chown -R "$owner" "$boards"
-      find "$boards" -type d -exec chmod 700 {} +
-      find "$boards" -type f -exec chmod 600 {} +'
-fi
-
 echo "starting the stack"
 "$up" up -d --wait
 "$up" ps --format '{{.Name}} {{.Status}}'
-# The file server and the task boards read the communities from their own
-# env files, as buzz-server's apply_domains writes them; another server's
-# backup brings other ones. Idle between requests, each reads its file again
-# when next started.
-if [[ -n "${BUZZ_DOMAINS:-}" ]]; then
+# The file server reads the communities from its own env file, as
+# buzz-server's apply_domains writes it; another server's backup brings
+# other ones. Idle between requests, it reads the file again when next
+# started.
+if [[ -f /etc/buzz-files/env && -n "${BUZZ_DOMAINS:-}" ]]; then
   origins=""
   for domain in $BUZZ_DOMAINS; do origins+="${origins:+,}https://$domain"; done
-  for name in files board; do
-    [[ -f "/etc/buzz-$name/env" ]] || continue
-    sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$origins|" "/etc/buzz-$name/env"
-    sudo systemctl try-restart "buzz-$name.service"
-  done
+  sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$origins|" /etc/buzz-files/env
+  sudo systemctl try-restart buzz-files.service
 fi
 # mage, imagine and gpt-image come as releases that only buzz-server fetches; a new
 # server has none of those its restored agents need yet.

@@ -62,7 +62,7 @@
 #   buzz-server help          this list
 #
 # Setup's steps, each safe to run again: fetch, volume, image, dns, env,
-# stack, agents, fileserver, board, timers, backups. Log: /var/log/buzz-setup.log
+# stack, agents, fileserver, timers, backups. Log: /var/log/buzz-setup.log
 # when run by the unit. State: /var/lib/buzz-server.
 set -euo pipefail
 
@@ -83,7 +83,6 @@ declare -A assets=(
   [buzz]=buzz-linux-x86_64.tar.gz
   [buzz-web]=buzz-web-linux.tar.gz
   [buzz-agents]=buzz-agents-linux-x86_64.tar.gz
-  [buzz-board]=buzz-board-linux-x86_64.tar.gz
   [mage-agent]=mage-agent-linux-x86_64.tar.gz
   [grok-imagine-agent]=imagine-agent-linux-x86_64.tar.gz
   [gpt-image-agent]=gpt-image-agent-linux-x86_64.tar.gz
@@ -93,14 +92,13 @@ declare -A tag_prefix=(
   [buzz]=relay
   [buzz-web]=web
   [buzz-agents]=agents
-  [buzz-board]=board
   [mage-agent]=mage
   [grok-imagine-agent]=imagine
   [gpt-image-agent]=gpt-image
 )
 # The server's own; a harness's release carries its CLI (mage-cli,
 # grok-imagine-cli, gpt-image-cli).
-required=(buzz buzz-web buzz-agents buzz-board)
+required=(buzz buzz-web buzz-agents)
 declare -A harness_repo=([mage]=mage-agent [imagine]=grok-imagine-agent [gpt-image]=gpt-image-agent)
 harness_names=(claude codex grok opencode mage imagine gpt-image)
 harness_bin=/opt/buzz-agents/bin/buzz-harness
@@ -121,7 +119,6 @@ data_paths=(
   /srv/buzz-folders /var/lib/buzz-folders
   /var/lib/buzz-admin /var/cache/buzz-admin
   /var/cache/buzz-files /etc/buzz-files
-  /var/lib/buzz-board
   "$HOME/.config/buzz-server"
 )
 # Skipped while the volume is closed (a drop-in each), so nothing writes to
@@ -130,7 +127,6 @@ gated_units=(
   containerd.service docker.service docker.socket
   buzz-agent@.service buzz-agents-api.service buzz-agents-api.socket buzz-agents-task.service
   buzz-files.service buzz-files.socket
-  buzz-board.service buzz-board.socket
   buzz-admin-collect.service buzz-admin-job.service buzz-backup.service
 )
 gated_user_units=(buzz-cleanup.service buzz-health.service)
@@ -485,8 +481,7 @@ volume() {
 stop_buzz() {
   local unit
   for unit in buzz-agents.target 'buzz-agent@*' buzz-agents-api.socket buzz-agents-api.service \
-    buzz-files.socket buzz-files.service buzz-board.socket buzz-board.service \
-    buzz-admin-collect.timer buzz-admin-collect.service \
+    buzz-files.socket buzz-files.service buzz-admin-collect.timer buzz-admin-collect.service \
     docker.socket docker.service containerd.service; do
     sudo systemctl stop "$unit" 2>/dev/null || true
   done
@@ -496,7 +491,7 @@ stop_buzz() {
 # mounts their folders, then the agents.
 start_buzz() {
   local unit
-  for unit in buzz-agents-api.socket buzz-files.socket buzz-board.socket; do
+  for unit in buzz-agents-api.socket buzz-files.socket; do
     systemctl is-enabled -q "$unit" 2>/dev/null && sudo systemctl start "$unit"
   done
   sudo systemctl start containerd.service docker.socket docker.service
@@ -683,12 +678,6 @@ fileserver() {
     deploy/files/install.sh --system | tail -2)
 }
 
-# The task boards' service and the agents' command for them.
-board() {
-  log "task boards"
-  sudo BUZZ_RELAY_URLS="$(origins)" "$src/buzz-board/server/deploy/install.sh" | tail -1
-}
-
 timers() {
   log "timers"
   sudo loginctl enable-linger "$USER"
@@ -752,7 +741,7 @@ setup() {
     changed="$(fetch)"
     rerun_if_new "$changed" setup
   fi
-  for step in host volume image dns env_file stack agents fileserver board timers backups; do
+  for step in host volume image dns env_file stack agents fileserver timers backups; do
     mark "$step"
     "$step"
   done
@@ -808,8 +797,6 @@ update() {
       trim_data
     fi
   fi
-  # Before Caddy, which mounts its socket's folder.
-  [[ "$changed" == *" buzz-board "* ]] && board
   [[ "$changed" == *" buzz-web "* ]] && caddy_current
   install_agents
   [[ "$changed" == *" buzz-agents "* ]] && units_current
@@ -904,8 +891,7 @@ valid_domain() { [[ "$1" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "'$1' isn't a dom
 
 # Every setting that names the communities, from the list given (home
 # first), then what reads them restarts: the relay and Caddy (compose
-# recreates what changed), the repository server, the task boards and the
-# agents' API.
+# recreates what changed), the repository server and the agents' API.
 apply_domains() {
   local list=("$@") d origin=()
   for d in "${list[@]}"; do origin+=("https://$d"); done
@@ -918,10 +904,6 @@ apply_domains() {
   env_set RELAY_OPERATOR_API_ORIGIN "https://${list[0]}"
   env_set BUZZ_CORS_ORIGINS "$(IFS=,; echo "${origin[*]}")"
   sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-files/env || return 1
-  if [[ -f /etc/buzz-board/env ]]; then
-    sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-board/env || return 1
-    sudo systemctl try-restart buzz-board.service || return 1
-  fi
   (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2) || return 1
   sudo systemctl restart buzz-files.service buzz-agents-api.service
 }
@@ -1152,13 +1134,6 @@ EOF
   sudo systemctl restart buzz-files.service
 }
 
-# Its members' task boards, and the copies kept before an update.
-delete_boards() {
-  local host="$1"
-  sudo systemctl stop buzz-board.service 2>/dev/null || true
-  sudo rm -rf "/var/lib/buzz-board/boards/${host:?}" "/var/lib/buzz-board/before-update/${host:?}"
-}
-
 # Whether agents.toml still lists the community.
 in_agents_config() {
   sudo python3 - /etc/buzz-agents/agents.toml "$1" <<'EOF'
@@ -1181,8 +1156,8 @@ community_remove() {
   [[ " ${list[*]} " == *" $gone "* ]] || die "$gone isn't a community here (buzz-server community list)"
   ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
   for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
-  echo "This deletes $gone for good: its messages, members, media, repositories, Folders,"
-  echo "task boards and its agent copies. Backups taken before now still hold it. The domain is"
+  echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
+  echo "and its agent copies. Backups taken before now still hold it. The domain is"
   echo "then free: community add can make a new, empty community there. If this stops"
   echo "part-way, run it again: it carries on from there."
   [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
@@ -1205,7 +1180,6 @@ community_remove() {
     die "the relay hasn't deleted $gone (buzz-admin deletions list); $again"
   retry "freeing $gone in the relay" release_domain "$gone" || die "$gone isn't free yet; $again"
   retry "deleting its Folders" delete_folders "$gone" || die "its Folders are still there; $again"
-  retry "deleting its task boards" delete_boards "$gone" || die "its task boards are still there; $again"
 
   # Its agents, deleted as the web app deletes them: entry, settings,
   # workspace, and the user, home and key unless another community's agent
@@ -1363,7 +1337,7 @@ wipe() {
   read -r domain _ <<<"$all"
   [[ -n "$domain" ]] || die "no communities in $server_env or $setup_env"
   echo "This deletes every community on this server for good: $all"
-  echo "Their messages, media, repositories, task boards, backups, agents' keys and sign-ins."
+  echo "Their messages, media, repositories, backups, agents' keys and sign-ins."
   echo "Nothing can be restored afterwards."
   read -rp "Type $domain (the home community) to wipe it: " answer
   [[ "$answer" == "$domain" ]] || die "not wiped"
@@ -1372,8 +1346,8 @@ wipe() {
 
   log "stopping everything"
   sudo systemctl disable --now buzz-setup.service buzz-agents.target buzz-agents-api.socket \
-    buzz-backup.timer buzz-admin-collect.timer buzz-files.socket buzz-board.socket 2>/dev/null || true
-  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-files.service buzz-board.service 2>/dev/null || true
+    buzz-backup.timer buzz-admin-collect.timer buzz-files.socket 2>/dev/null || true
+  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-files.service 2>/dev/null || true
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user disable --now buzz-cleanup.timer 2>/dev/null || true
   if has_volume; then
     stop_buzz
@@ -1390,7 +1364,7 @@ wipe() {
 
   log "deleting the agents' homes, the backups and the stack's data"
   sudo sh -c "rm -rf '$homes'/buzz-* /etc/buzz-agents/auth /etc/buzz-agents/instructions \
-    /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-board/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-files/*"
+    /srv/buzz-folders/* /var/lib/buzz-folders/* /var/lib/buzz-admin/* /var/cache/buzz-admin/* /var/cache/buzz-files/*"
   sudo rm -rf "$backup_dir/restic" "$backup_dir/restore"
   sudo install -d "$state"
   sudo touch "$state/wiped"
