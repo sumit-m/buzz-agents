@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Builds and installs the agents' own binaries (buzz-agents, buzz-acp, buzz,
-# git-credential-nostr, buzz-harness), then restarts the agents whose
-# binaries changed. Run it again to update. No sudo: it runs as a member of
-# buzz-agents-admin, after `sudo buzz-agents install` set up the users and
+# buzz-tasks, git-credential-nostr, buzz-harness), then restarts the agents
+# whose binaries changed. Run it again to update. No sudo: it runs as a member
+# of buzz-agents-admin, after `sudo buzz-agents install` set up the users and
 # folders (see README). The harnesses agents run on (Claude, Codex, Grok, OpenCode,
 # mage, imagine, gpt-image) come from `sudo buzz-harness install|sign-in|update`.
 #
 #   scripts/install.sh [--no-build] [--no-restart]
 #
 # Sources (override with the variable):
-#   BUZZ_SRC   sumit-m/buzz checkout (buzz-acp, buzz, git-credential-nostr)
+#   BUZZ_SRC         sumit-m/buzz checkout (buzz-acp, buzz, git-credential-nostr)
+#   BUZZ_TASKS_SRC   sumit-m/buzz-tasks checkout (buzz-tasks; tasks/build.mjs)
 #
 # A binary is replaced only when its contents differ, by rename, so running
 # agents keep their old copy until restarted; changed agents are recorded and
@@ -47,7 +48,8 @@ all=0   # something every agent runs changed
 
 mark() { all=1; }
 
-# put <source> <dest> <all|harness>: install when the contents differ.
+# put <source> <dest> <all|none>: install when the contents differ, for all
+# agents to restart, or none.
 put() {
   local from="$1" to="$2" what="$3"
   [[ -f "$from" ]] || { echo "missing $from" >&2; exit 1; }
@@ -55,7 +57,7 @@ put() {
   install -m 755 "$from" "$to.new"
   mv -f "$to.new" "$to"
   echo "updated $to"
-  mark "$what"
+  [[ "$what" == none ]] || mark
 }
 
 cargo_build() {
@@ -77,12 +79,14 @@ for b in buzz-acp buzz git-credential-nostr; do
   put "$BUZZ_SRC/target/release/$b" "$OPT/bin/$b" all
 done
 
-# Root runs it: compared and installed like the binaries, not marked.
-if ! cmp -s "$here/scripts/buzz-harness" "$OPT/bin/buzz-harness" 2>/dev/null; then
-  install -m 755 "$here/scripts/buzz-harness" "$OPT/bin/buzz-harness.new"
-  mv -f "$OPT/bin/buzz-harness.new" "$OPT/bin/buzz-harness"
-  echo "updated $OPT/bin/buzz-harness"
+if [[ $build == 1 ]]; then
+  echo "building buzz-tasks"
+  PATH="$OPT/node/bin:$PATH" BUZZ_TASKS_SRC="${BUZZ_TASKS_SRC:-$src/buzz-tasks}" node "$here/tasks/build.mjs"
 fi
+# Nothing to restart for these: buzz-tasks starts anew for each use, and root
+# runs buzz-harness.
+put "$here/target/release/buzz-tasks" "$OPT/bin/buzz-tasks" none
+put "$here/scripts/buzz-harness" "$OPT/bin/buzz-harness" none
 
 if [[ $api == 1 && $restart == 1 ]]; then
   systemctl try-restart buzz-agents-api.service && echo "restarted the API"

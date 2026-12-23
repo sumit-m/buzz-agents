@@ -73,6 +73,12 @@ host. An agent that should reach more runs outside Buzz.
   `buzz-admin-job.service`, which the API starts. The nightly backup is a
   system timer, `buzz-backup.timer`, as the admin user; the dashboard's
   switch skips it while `/var/lib/buzz-admin/backups-off` is there.
+- **Channel tasks:** agents work with a channel's task board through
+  `buzz-tasks`, which does what the
+  [Channel Tasks](https://github.com/sumit-m/buzz-tasks) plugin's agent tools
+  do in Buzz Desktop. It is that plugin's code, at the commit in
+  `tasks/plugin-commit`, with a command line (`tasks/main.ts`) and the `buzz`
+  command to read, sign and post with.
 - **Activity:** each agent streams its session (tool calls, thinking,
   replies) to the owner over the relay, encrypted to them
   (`BUZZ_ACP_RELAY_OBSERVER`, on by default; `env` can set it to `false`).
@@ -82,7 +88,7 @@ host. An agent that should reach more runs outside Buzz.
 
 | Path | Owner, mode | Holds |
 |---|---|---|
-| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `git-credential-nostr`, `buzz-harness`; `mage-agent`, `imagine-agent`, `gpt-image-agent` once installed |
+| `/opt/buzz-agents/bin` | root:admins `2775` | `buzz-agents`, `buzz-acp`, `buzz`, `buzz-tasks`, `git-credential-nostr`, `buzz-harness`; `mage-agent`, `imagine-agent`, `gpt-image-agent` once installed |
 | `/opt/buzz-agents/node`, `/opt/buzz-agents/claude` | root | Node, and one copy of the Claude adapter with Claude Code (`buzz-harness install claude`) |
 | `/etc/buzz-agents/agents.toml` | root:admins `664` | the config (no secrets) |
 | `/etc/buzz-agents/secrets/` | root:admins `2770` | Nostr keys, `640` |
@@ -125,8 +131,9 @@ look at and clean up what agents leave; other agents can't.
    scripts/install.sh
    ```
 
-   It builds buzz-agents and the `buzz-*` crates from the sumit-m/buzz
-   checkout in `~/src` and installs them with `buzz-harness`. A binary is
+   It builds buzz-agents, the `buzz-*` crates from the sumit-m/buzz
+   checkout in `~/src`, and `buzz-tasks` from the sumit-m/buzz-tasks one
+   (after `pnpm install` there), and installs them with `buzz-harness`. A binary is
    replaced only when it differs; agents are restarted (`restart --changed`).
 3. Install and sign in the harnesses wanted, as root:
 

@@ -1,7 +1,8 @@
 # Builds the Linux x86_64 release a Buzz server installs (server/vps: it
 # takes the latest release): the repository's files in their own layout,
-# with target/release/buzz-agents. Every push to the default branch builds
-# one, and so does a agents-<date> tag (server/release.sh tags every repo).
+# with target/release/buzz-agents and buzz-tasks. Every push to the default
+# branch builds one, and so does a agents-<date> tag (server/release.sh tags
+# every repo).
 name: Release
 
 on:
@@ -35,10 +36,27 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked
         working-directory: buzz-agents
+      # buzz-tasks is made from the Channel Tasks plugin, at the commit named.
+      - id: plugin
+        run: echo "commit=$(cat buzz-agents/tasks/plugin-commit)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: sumit-m/buzz-tasks
+          ref: ${{ steps.plugin.outputs.commit }}
+          path: buzz-tasks
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx --yes pnpm@12.29.0 install --frozen-lockfile
+        working-directory: buzz-tasks
+      - run: node buzz-agents/tasks/build.mjs
+        env:
+          BUZZ_TASKS_SRC: ${{ github.workspace }}/buzz-tasks
       - name: Package
         working-directory: buzz-agents
         run: |
-          { git ls-files; echo target/release/buzz-agents; } > ../files
+          { git ls-files; echo target/release/buzz-agents; echo target/release/buzz-tasks; } > ../files
           tar -czf ../buzz-agents-linux-x86_64.tar.gz -T ../files
           cd .. && sha256sum buzz-agents-linux-x86_64.tar.gz > SHA256SUMS
           # The recipe (server/vps/recipe.yaml) fetches this at first boot;
