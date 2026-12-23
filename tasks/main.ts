@@ -18,6 +18,9 @@ const optionOf = (field: string) => field.replaceAll("_", "-");
 /** The plugin's texts name its tools. */
 const worded = (text: string) =>
   text.replace(/channel_tasks_(\w+)/g, "buzz-tasks $1");
+/** And, in descriptions, their fields. */
+const described = (text: string) =>
+  worded(text).replace(/\b[a-z]+_[a-z]+\b/g, (field) => `--${optionOf(field)}`);
 /** What is given without its name. */
 const subjectOf = ({ properties, required }: Operation) =>
   ["task", "title"].find(
@@ -62,20 +65,17 @@ function helpOf(operation: Operation): string {
       const option = `--${optionOf(field)}${type === "boolean" ? "" : ` <${value}>`}`;
       return `  ${option}\n      ${about.filter(Boolean).join(" ")}`.trimEnd();
     });
-  return worded(
-    `${usageOf(operation)} [options]\n\n${description}\n\n${lines.join("\n")}`,
-  );
+  return `${usageOf(operation)} [options]\n\n${described(description)}\n\n${lines.join("\n")}`;
 }
 
-const HELP = worded(
-  [
-    "The tasks on a channel's task board.",
-    ...OPERATIONS.map(
-      (operation) => `${usageOf(operation)}\n    ${operation.description}`,
-    ),
-    "`buzz-tasks <command> --help` lists its options.",
-  ].join("\n\n"),
-);
+const HELP = [
+  "The tasks on a channel's task board.",
+  ...OPERATIONS.map(
+    (operation) =>
+      `${usageOf(operation)}\n    ${described(operation.description)}`,
+  ),
+  "`buzz-tasks <command> --help` lists its options.",
+].join("\n\n");
 
 function argsOf(operation: Operation, given: string[]) {
   const { properties } = operation;
@@ -204,9 +204,15 @@ async function main([name, ...given]: string[]): Promise<string> {
 }
 
 main(process.argv.slice(2)).then(
-  (said) => console.log(worded(said)),
+  (said) => console.log(said),
   (error: unknown) => {
-    console.error(worded(error instanceof Error ? error.message : `${error}`));
+    const message = worded(error instanceof Error ? error.message : `${error}`);
+    console.error(
+      message.replace(
+        /^(Give|Keep) (\w+)/,
+        (_, verb, field) => `${verb} --${optionOf(field)}`,
+      ),
+    );
     process.exitCode = 1;
   },
 );
