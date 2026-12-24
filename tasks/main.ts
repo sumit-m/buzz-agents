@@ -4,10 +4,12 @@
  * post with. build.mjs makes it one file. */
 import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { AgentClient } from "buzz-tasks/agent.ts";
+import { bare } from "buzz-tasks/pictures.ts";
 import type { RelayEvent } from "buzz-tasks/record.ts";
 import type { Task } from "buzz-tasks/task.ts";
 import { OPERATIONS, type Operation } from "buzz-tasks/tools.ts";
@@ -56,7 +58,11 @@ function helpOf(operation: Operation): string {
     .filter(([field]) => field !== subject)
     .map(([field, { enum: values, items, type }]) => {
       const choices = values ?? (items as { enum?: unknown } | undefined)?.enum;
-      const value = Array.isArray(choices) ? choices.join("|") : "text";
+      const value = Array.isArray(choices)
+        ? choices.join("|")
+        : field === "files"
+          ? "path"
+          : "text";
       const about = [
         aboutOf(operation, field),
         type === "array" ? "Repeat it for more." : "",
@@ -77,10 +83,28 @@ const HELP = [
   "`buzz-tasks <command> --help` lists its options.",
 ].join("\n\n");
 
+/** Options with their values in one piece, as a value may start with a dash,
+ * which a checklist does. */
+function joined(given: readonly string[], { properties }: Operation) {
+  const known = (one: string) =>
+    Object.keys(properties).find((field) => one === `--${optionOf(field)}`);
+  const args: string[] = [];
+  for (let at = 0; at < given.length; at++) {
+    const [option = "", value] = given.slice(at, at + 2);
+    const field = known(option);
+    const takes = field && properties[field]?.type !== "boolean";
+    if (takes && value !== undefined && !known(value.split("=", 1)[0] ?? "")) {
+      args.push(`${option}=${value}`);
+      at++;
+    } else args.push(option);
+  }
+  return args;
+}
+
 function argsOf(operation: Operation, given: string[]) {
   const { properties } = operation;
   const { positionals, values } = parseArgs({
-    args: given,
+    args: joined(given, operation),
     allowPositionals: true,
     allowNegative: true,
     options: {
@@ -160,6 +184,18 @@ async function clientOf(): Promise<AgentClient> {
       );
       return { ...event, pubkey, id: JSON.parse(said).event_id };
     },
+    read: (path) => readFile(path),
+    async upload(data) {
+      const folder = await mkdtemp(join(tmpdir(), "buzz-tasks-"));
+      const path = join(folder, "file");
+      try {
+        await writeFile(path, await bare(new Uint8Array(data)));
+        return JSON.parse(await buzz(["upload", "file", "--file", path]));
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    },
+    opener: "run `buzz media get <address> --output <path>`",
   };
 }
 
