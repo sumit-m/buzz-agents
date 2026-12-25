@@ -142,8 +142,8 @@ look at and clean up what agents leave; other agents can't.
    ```
 
    claude downloads Node from nodejs.org (checked against its checksums) and
-   `@agentclientprotocol/claude-agent-acp` 0.118.0 with its Claude Code raised
-   to 2.1.348 by npm `overrides`, then
+   `@agentclientprotocol/claude-agent-acp` 0.119.2 with its Claude Code raised
+   to 2.1.358 by npm `overrides`, then
    asks for a token from `claude setup-token`. grok and OpenCode run their
    own installers as the sign-in user, then their login. mage, imagine and
    gpt-image come from a mage-agent / grok-imagine-agent / gpt-image-agent
