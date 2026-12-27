@@ -1,7 +1,7 @@
 # A second HTTPS port into the same Caddy, for a second community on one dev
 # host: the relay picks the community by Host, so https://localhost:8444 is a
 # second community. up.sh adds this file only when the server .env sets
-# CADDY_HTTPS_PORT_2; a server gives each community its own domain instead.
+# CADDY_HTTPS_PORT_2; a server opens ports by its communities' addresses.
 services:
   caddy:
     ports:

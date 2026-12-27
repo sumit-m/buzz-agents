@@ -31,6 +31,8 @@
 #
 # On a new machine: point DNS at it, and stop the old server's agents first
 # if it still runs (two servers refreshing one harness login break it).
+# Communities at the old server's IP address can't open on another one: a
+# backup with no others isn't restored.
 #
 # Single files: server/restic.sh restore latest --include <path> --target out
 #
@@ -153,6 +155,7 @@ backup_config() {
   as_root "$restic_image" sh -c 'for f in /restored/home/*/.config/buzz-server/'"$1"' /restored/root/.config/buzz-server/'"$1"'; do [ -f "$f" ] && cat "$f" && exit 0; done; exit 1'
 }
 setting() { grep -m1 "^$1=" | cut -d= -f2-; }
+elsewhere=()
 theirs="$(backup_config .env)" || { echo "the backup holds no ~/.config/buzz-server/.env" >&2; exit 1; }
 if [[ "$(setting BUZZ_RELAY_PRIVATE_KEY <<< "$theirs")" != "$(setting BUZZ_RELAY_PRIVATE_KEY < "$env_file")" ]]; then
   echo "config: another server's backup; its data settings come with it"
@@ -172,6 +175,19 @@ if [[ "$(setting BUZZ_RELAY_PRIVATE_KEY <<< "$theirs")" != "$(setting BUZZ_RELAY
       exit 1
     fi
   done
+  own_ip="$(buzz-server own-ip 2>/dev/null || true)"
+  opening=0
+  for address in $(setting BUZZ_DOMAINS <<< "$theirs" | tr -d '"'); do
+    if [[ "$address" =~ ^[0-9.]+(:[0-9]+)?$ && "${address%:*}" != "$own_ip" ]]; then
+      elsewhere+=("$address")
+    else
+      opening=1
+    fi
+  done
+  if ((${#elsewhere[@]} && !opening)); then
+    echo "nothing was restored: every community in this backup is at another server's IP address (${elsewhere[*]}), so none would open here" >&2
+    exit 1
+  fi
   merged="$(mktemp "$config_dir/.env.XXXXXX")"
   cp "$env_file" "$merged"
   for name in "${data_settings[@]}"; do
@@ -256,4 +272,7 @@ if ((!later)); then
   echo "agents"
   sudo "${BUZZ_AGENTS_BIN:-/opt/buzz-agents/bin/buzz-agents}" restore-agents "$restored"
 fi
+for address in "${elsewhere[@]}"; do
+  echo "the community at $address can't open here: that's another server's IP address. To delete it: buzz-server community remove $address"
+done
 printf '{"at": "%s", "snapshot": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$snapshot" > "$BACKUP_DIR/last-restore"

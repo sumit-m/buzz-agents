@@ -32,6 +32,9 @@ const STORAGE_SECS: u64 = 600;
 const UPDATES_SECS: u64 = 3600;
 const SNAPSHOTS_SECS: u64 = 3600;
 const CERT_WARN_SECS: u64 = 14 * 86_400;
+/// An IP address's certificate lasts 160 hours; Caddy renews it with two
+/// days or more left.
+const IP_CERT_WARN_SECS: u64 = 36 * 3600;
 pub const BACKUPS_OFF: &str = "backups off";
 /// What one run may spend on its slow steps. The unit stops a run after 5
 /// minutes, and a stopped run publishes nothing and saves no cache, so the
@@ -293,7 +296,7 @@ pub async fn collect(config: &Config) -> Result<()> {
             attention: Vec::new(),
             errors: errors.remove(host).unwrap_or_default(),
         };
-        community.attention = attention(&stats, &community, at);
+        community.attention = attention(&stats, host, &community, at);
         stats.communities.insert(host.clone(), community);
     }
 
@@ -497,7 +500,15 @@ fn folder_rows(config: &Config, host: &str, cache: &Cache) -> Vec<(String, Strin
     rows
 }
 
-fn attention(stats: &Stats, community: &Community, at: u64) -> Vec<String> {
+fn cert_warn_secs(host: &str) -> u64 {
+    if host_name(host).parse::<std::net::Ipv4Addr>().is_ok() {
+        IP_CERT_WARN_SECS
+    } else {
+        CERT_WARN_SECS
+    }
+}
+
+fn attention(stats: &Stats, host: &str, community: &Community, at: u64) -> Vec<String> {
     let mut reasons = Vec::new();
     if !stats.backups.enabled {
         reasons.push(BACKUPS_OFF.to_string());
@@ -513,7 +524,7 @@ fn attention(stats: &Stats, community: &Community, at: u64) -> Vec<String> {
         reasons.push("a reboot is needed".to_string());
     }
     if let Some(expiry) = community.cert_expiry {
-        if expiry.saturating_sub(at) < CERT_WARN_SECS {
+        if expiry.saturating_sub(at) < cert_warn_secs(host) {
             reasons.push("the certificate expires soon".to_string());
         }
     }
@@ -733,6 +744,22 @@ mod tests {
         let env = parse_env("# comment\nBACKUP_DIR=/mnt/backup/buzz\nPOSTGRES_USER=\"buzz\"\n");
         assert_eq!(env["BACKUP_DIR"], "/mnt/backup/buzz");
         assert_eq!(env["POSTGRES_USER"], "buzz");
+    }
+
+    #[test]
+    fn a_fresh_certificate_for_an_ip_address_is_no_warning() {
+        let warned = |host: &str, hours: u64| {
+            let community = Community {
+                cert_expiry: Some(hours * 3600),
+                ..Default::default()
+            };
+            attention(&Stats::default(), host, &community, 0)
+                .iter()
+                .any(|reason| reason.contains("certificate"))
+        };
+        assert!(!warned("203.0.113.5:8443", 160));
+        assert!(warned("203.0.113.5:8443", 24));
+        assert!(warned("buzz.example.org", 160));
     }
 
     /// Once the run's budget is spent, a step that hangs gives up at once,

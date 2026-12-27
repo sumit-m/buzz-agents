@@ -49,13 +49,15 @@ from a dev machine.
 2. The recipe: copy [vps/recipe.yaml](vps/recipe.yaml), then fill the five
    blank values at its top (the comment there says what each is:
    `hostname`, `ADMIN_USER`, `SSH_PUBLIC_KEY`, `BUZZ_DOMAIN`, `OWNER_NPUB`).
+   Without a domain, put `ip` in `BUZZ_DOMAIN`: the first community is then at
+   the server's own IP address (`ip:8443`: on that port).
    Paste it into the recipe field when ordering. It stays the same across
    releases: first boot fetches `first-boot.sh` from the latest release, so
    setup changes reach new servers without a new recipe. A fork changes the
    owner in its download link. A blank value stops first
    boot with a message in `/var/log/cloud-init-output.log`.
-3. Point the domain's DNS (A record) at the new server's IP. Nothing else by
-   hand: [vps/first-boot.sh](vps/first-boot.sh) makes your user and key,
+3. If you use a domain, point its DNS (A record) at the new server's IP.
+   Nothing else by hand: [vps/first-boot.sh](vps/first-boot.sh) makes your user and key,
    fetches buzz-agents' latest release, runs
    [vps/bootstrap.sh](vps/bootstrap.sh) (SSH by key only, no root; fail2ban;
    `ufw` for 22, 80 and 443; no public IPv6; unattended security updates
@@ -72,6 +74,8 @@ from a dev machine.
    ([vps/agents.toml.in](vps/agents.toml.in)), the web app's file server,
    timers (health alerts as DMs to the owner, from a status bot made here),
    and the restic repository. Log: `/var/log/buzz-setup.log`.
+   Some providers give the server only a private address. Setup then waits,
+   and the login message asks for the public one: `buzz-server ip <address>`.
 4. SSH in: the login message (`buzz-server status`) shows the data
    volume's passphrase and the restic password: copy both into a password
    manager, then `buzz-server saved` (it asks for the passphrase back, then
@@ -140,6 +144,14 @@ depends on the first. `buzz-server community list` shows them and their
 agents. Backups and Download cover every community, and a restore puts
 back all of them; one taken before a removal still holds the removed one.
 
+**Communities at the IP address:** a community can also be at the server's IP
+address, and more of them on ports: `buzz-server community add ip`, then
+`buzz-server community add ip:8444`. They work beside communities on domains.
+Open each port in the provider's firewall too, and keep 80 and 443 open, which
+renew the certificates. The IP address has one certificate for all its ports,
+valid for six days and renewed by itself. A community at an IP address can't
+move to a server with another one, so choose a domain for one meant to last.
+
 **Utilities for the agents:** command-line tools, installed only when you
 ask, one copy for every agent, outside the data volume and the backups.
 `buzz-server install` lists them; `buzz-server install <utility>` adds one,
@@ -187,7 +199,8 @@ it, shreds what's left outside it, deletes the backups, then checks that
 nothing token-like is left.
 
 Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
-443; UDP 443): ports Docker publishes skip `ufw`.
+443; UDP 443) and add the port of each community at the IP address: ports
+Docker publishes skip `ufw`.
 
 ## Scripts
 
@@ -197,7 +210,7 @@ Set the same inbound rules in the Euronodes panel firewall (TCP 22, 80,
 | `build-relay-image.sh` | Builds `buzz-relay-fork:<commit>` from the fork checkout |
 | `update-relay.sh [--build]` | Pulls the latest relay release's image (as `buzz-server update` does), or with `--build` builds one from the checkout; switches `BUZZ_IMAGE` and the stack to it, removes the image it replaced, then prunes dangling images and week-old build cache (never volumes) |
 | `backup.sh [--init] [--before-restore <id>]` | A restic snapshot of the Postgres dump, MinIO, git data, Caddy's certificates, the server config, the agents (`/etc/buzz-agents`: config, keys, attestations, settings, instructions, disabled marks) with each harness's login (not the harness, not agent homes), and Folders with their list (their SQLite databases copied with `.backup`). Keeps 7 daily, 8 weekly, 12 monthly and 3 yearly snapshots; prunes on Sundays, checks the repository on the 1st. Daily at 03:30 (`buzz-backup.timer`, a system timer `buzz-agents install` writes, as the admin user; the owner's Dashboard can switch it off). `--init` makes the repository and its password, once; `--before-restore` is the snapshot a restore takes first (the newest 5 kept). One backup or restore at a time |
-| `restore.sh <snapshot>\|--file <backup.tar> --yes` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) or a downloaded backup (`--file`, from any server), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, a missing harness they use installed, none uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`; their ACLs (user numbers) are never restored, `buzz-agents folder-access` grants them again from the restored channel members. Another server's backup (its relay key differs) brings the settings its data needs into `~/.config/buzz-server/.env` (relay key, database, Redis and storage passwords, domains, owner and operator keys) and its operator key, keeping this machine's own (`BACKUP_DIR`, `BUZZ_IMAGE`, ports, web paths); the restic password and the data volume's passphrase are never in a backup and never change (on a new machine: point DNS at it, and stop the old server's agents first) |
+| `restore.sh <snapshot>\|--file <backup.tar> --yes` | Replaces the stack's data and Folders with a snapshot (`latest`, an ID or a date) or a downloaded backup (`--file`, from any server), starts the stack again, and puts the agents back as the snapshot had them (`sudo buzz-agents restore-agents`: current agents deleted, the snapshot's restored with their keys, a missing harness they use installed, none uninstalled, a harness that stays keeping its newer login; one whose login no longer works shows as needing sign-in). Owners are set by name: Folders `buzz-files:buzz-folders`; their ACLs (user numbers) are never restored, `buzz-agents folder-access` grants them again from the restored channel members. Another server's backup (its relay key differs) brings the settings its data needs into `~/.config/buzz-server/.env` (relay key, database, Redis and storage passwords, domains, owner and operator keys) and its operator key, keeping this machine's own (`BACKUP_DIR`, `BUZZ_IMAGE`, ports, web paths); the restic password and the data volume's passphrase are never in a backup and never change (on a new machine: point DNS at it, and stop the old server's agents first; communities at the old server's IP address can't open there, and a backup with no others isn't restored) |
 | `restic.sh <restic args>` | restic on the backup repository: `snapshots`, `ls latest <path>`, `restore latest --include <path> --target out` for single files (into the current folder) |
 | `cleanup.sh [--dry-run]` | Weekly, in each agent's home: build output in idle workspaces, Claude Code and Codex session logs over 30 days, cargo downloads unused for 30 days |
 | `health.sh` | Every 15 minutes: each community's relay over HTTPS, containers, agents, disk (warn 75 %, alert 90 %). When the findings change (a problem starts, or clears), the status bot DMs the owner in the home community; nothing while all is well. Sizes are on the Dashboard |

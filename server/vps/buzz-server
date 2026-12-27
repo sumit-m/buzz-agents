@@ -7,6 +7,8 @@
 #                             (BUZZ_DOMAIN, OWNER_NPUB; the recipe writes it).
 #                             buzz-setup.service runs it from first boot;
 #                             run it again to resume after a failure.
+#   buzz-server ip <address>  this server's public IP address, if setup can't
+#                             find it (the login message says so)
 #   buzz-server update [--now]  each repository's latest release, restarting
 #                             only what changed; waits for builds still
 #                             running (--now: takes what's released)
@@ -27,11 +29,14 @@
 #                             it from this server
 #   buzz-server community list   the communities on this server, the home
 #                             one (the relay's own) first, with their agents
-#   buzz-server community add <domain>  a new community at <domain> (point
-#                             its DNS here first), owned by the server's owner
-#   buzz-server community remove <domain>  deletes a community: its messages,
-#                             members, media, repositories, Folders and agents
-#                             are permanently removed (asks for the domain)
+#   buzz-server community add <domain|address[:port]>  a new community, owned
+#                             by the server's owner: at a domain (point its
+#                             DNS here first), or at this server's IP address
+#                             (ip, or ip:8444 for one more on another port)
+#   buzz-server community remove <domain|address[:port]>  deletes a community:
+#                             its messages, members, media, repositories,
+#                             Folders and agents are permanently removed (asks
+#                             for its address)
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
 #                             they're on the main disk until then); a volume
@@ -61,7 +66,7 @@
 #                             volume and shreds every key, token and secret
 #   buzz-server help          this list
 #
-# Setup's steps, each safe to run again: fetch, volume, image, dns, env,
+# Setup's steps, each safe to run again: fetch, volume, image, address, env,
 # stack, agents, fileserver, timers, backups. Log: /var/log/buzz-setup.log
 # when run by the unit. State: /var/lib/buzz-server.
 set -euo pipefail
@@ -160,8 +165,9 @@ load_setup() {
   [[ -r "$setup_env" ]] || die "no $setup_env (BUZZ_DOMAIN=, OWNER_NPUB=)"
   # shellcheck disable=SC1090
   source "$setup_env"
-  domain="${BUZZ_DOMAIN:?BUZZ_DOMAIN in $setup_env}"
-  [[ "$domain" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "BUZZ_DOMAIN '$domain' isn't a domain name"
+  : "${BUZZ_DOMAIN:?BUZZ_DOMAIN in $setup_env}"
+  is_domain "$BUZZ_DOMAIN" || is_ip "$BUZZ_DOMAIN" || [[ "$BUZZ_DOMAIN" =~ ^ip(:[0-9]+)?$ ]] ||
+    die "BUZZ_DOMAIN '$BUZZ_DOMAIN' isn't a domain or an IP address (buzz.example.org, ip or ip:8443)"
   owner="$(nak decode "${OWNER_NPUB:?OWNER_NPUB in $setup_env}" 2>/dev/null || true)"
   [[ "$owner" =~ ^[0-9a-f]{64}$ ]] || die "OWNER_NPUB isn't an npub"
 }
@@ -566,13 +572,140 @@ image() {
   docker image inspect "$image" >/dev/null 2>&1 || { log "pulling $image"; docker pull -q "$image" >/dev/null; }
 }
 
-# dns: wait until the domain points at this server.
-dns() { wait_dns "$domain"; }
+is_domain() { [[ "$1" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]]; }
+is_ip() { [[ "$1" =~ ^[0-9]+(\.[0-9]+){3}(:[0-9]+)?$ ]]; }
+
+# public, private or invalid.
+ip_kind() {
+  python3 -Ic '
+import ipaddress, sys
+try:
+    print("public" if ipaddress.IPv4Address(sys.argv[1]).is_global else "private")
+except ValueError:
+    print("invalid")' "$1"
+}
+
+# This server's public IP address: the one entered with `buzz-server ip`, or
+# the one it reaches the internet from. Fails where that one is private (the
+# provider translates a public one to it).
+own_ip() {
+  local ip
+  ip="$(cat "$state/ip" 2>/dev/null ||
+    ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
+  [[ "$(ip_kind "$ip")" == public ]] && echo "$ip"
+}
+
+save_ip() {
+  sudo install -d "$state"
+  echo "$1" | sudo tee "$state/ip" >/dev/null
+}
+
+# reaches_here <ip>: whether port 80 at that address leads to this server.
+# Only before the stack runs, which has the port then.
+reaches_here() {
+  local token listener
+  token="$(openssl rand -hex 16)"
+  sudo python3 -Ic '
+import http.server, sys, threading
+path, seen = "/" + sys.argv[1], threading.Event()
+class Here(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == path else 404)
+        self.end_headers()
+        if self.path == path:
+            seen.set()
+    def log_message(self, *_):
+        pass
+server = http.server.ThreadingHTTPServer(("", 80), Here)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+sys.exit(0 if seen.wait(12) else 1)' "$token" &
+  listener=$!
+  for _ in 1 2 3; do
+    sleep 1
+    curl -fs -o /dev/null --max-time 3 "http://$1/$token" && break
+  done
+  wait "$listener"
+}
+
+# full_address <domain|address[:port]>: with `ip` as this server's address,
+# and without the port every https:// address has anyway.
+full_address() {
+  local address="${1%:443}"
+  [[ "$address" =~ ^ip(:|$) ]] && address="$(own_ip)${address#ip}"
+  echo "$address"
+}
+
+port_taken() { die "port $1 is already in use on this server; choose another one, such as 8444"; }
+
+# valid_address <full address>: a domain, or this server's own IP address.
+valid_address() {
+  local port
+  is_domain "$1" && return
+  is_ip "$1" || die "'$1' isn't a domain or an IP address; examples: buzz.example.org, ip, ip:8444"
+  [[ "${1%:*}" == "$(own_ip)" ]] || die "${1%:*} isn't this server's IP address ($(own_ip))"
+  [[ "$1" == *:* ]] || return 0
+  port="${1##*:}"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && ((port < 65536)) || die "'$port' isn't a port; use a number up to 65535"
+  # SSH, and the certificates' renewal.
+  [[ "$port" != 22 && "$port" != 80 ]] || port_taken "$port"
+}
+
+# address: the first community's, from the recipe, once this server knows its
+# public IP address and, for a domain, once it points here. An IP address
+# entered with `buzz-server ip` replaces one the recipe has.
+address() {
+  wait_ip
+  domain="$(full_address "$BUZZ_DOMAIN")"
+  if is_ip "$domain" && [[ -s "$state/ip" ]]; then
+    domain="${domain/#${domain%:*}/$(own_ip)}"
+  fi
+  valid_address "$domain"
+  is_ip "$domain" || wait_dns "$domain"
+}
+
+# wait_ip: until this server knows its public IP address: from its network,
+# from the recipe if that one leads here, or entered with `buzz-server ip`.
+wait_ip() {
+  local given="${BUZZ_DOMAIN%:*}"
+  own_ip >/dev/null && return
+  if is_ip "$given" && [[ "$(ip_kind "$given")" == public ]] && reaches_here "$given"; then
+    save_ip "$given"
+    return
+  fi
+  mark public-ip
+  log "$(ip_wanted)"
+  until own_ip >/dev/null; do sleep 5; done
+  mark address
+}
+
+ip_wanted() {
+  echo "setup is waiting for this server's public IP address (shown in your provider's panel). Enter it with: buzz-server ip <address>"
+}
+
+# Without the lock, which the waiting setup holds. Port 80 is free until the
+# server .env, and the stack after it, are made.
+enter_ip() {
+  local ip="${1:-}" community
+  [[ -n "$ip" ]] || die "usage: buzz-server ip <address>"
+  [[ "$(cat "$state/step" 2>/dev/null)" != "done" && ! -f "$server_env" ]] ||
+    die "this server is already set up; its address can't be changed any more"
+  case "$(ip_kind "$ip")" in
+    private) die "$ip is a private address. Enter the public one from your provider's panel." ;;
+    invalid) die "\"$ip\" isn't an IP address. It looks like 203.0.113.5." ;;
+  esac
+  reaches_here "$ip" ||
+    die "$ip doesn't lead to this server. Check the address, and that your provider's firewall lets ports 80 and 443 in."
+  save_ip "$ip"
+  load_setup
+  community="$BUZZ_DOMAIN"
+  is_domain "$community" || community="${community/#${community%:*}/$ip}"
+  echo "Saved. Setup continues with https://${community%:443}. To see how far it is: buzz-server status"
+}
 
 # wait_dns <domain>: until it points at this server.
 wait_dns() {
   local domain="$1" ip resolved waited=0
-  ip="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
+  ip="$(own_ip)"
   while :; do
     resolved="$(getent ahostsv4 "$domain" | awk 'NR == 1 {print $1}' || true)"
     [[ "$resolved" == "$ip" ]] && { log "$domain -> $ip"; return; }
@@ -741,7 +874,7 @@ setup() {
     changed="$(fetch)"
     rerun_if_new "$changed" setup
   fi
-  for step in host volume image dns env_file stack agents fileserver timers backups; do
+  for step in host volume image address env_file stack agents fileserver timers backups; do
     mark "$step"
     "$step"
   done
@@ -870,7 +1003,8 @@ sign_in() {
   echo "Add $id agents in the web app: Agents > New agent > Server agent."
 }
 
-# The server's communities: BUZZ_DOMAINS in the server .env, the home one
+# The server's communities, each a domain or this server's IP address with an
+# optional port: BUZZ_DOMAINS in the server .env, the home one
 # (the relay's RELAY_URL, which it re-creates at every start) first. Any can
 # be removed: home moves to the next one first.
 env_get() { sed -n "s/^$1=//p" "$server_env" | tail -1 | tr -d '"'; }
@@ -887,7 +1021,6 @@ origins() {
   for d in $(domains); do out+=("https://$d"); done
   (IFS=,; echo "${out[*]}")
 }
-valid_domain() { [[ "$1" =~ ^[a-z0-9.-]+\.[a-z]{2,}$ ]] || die "'$1' isn't a domain name"; }
 
 # Every setting that names the communities, from the list given (home
 # first), then what reads them restarts: the relay and Caddy (compose
@@ -979,13 +1112,19 @@ community_list() {
 }
 
 community_add() {
-  local new="${1:?usage: buzz-server community add <domain>}" list owner out
+  local new="${1:?usage: buzz-server community add <domain|address[:port]>}" list owner out port=""
   setup_done
   require_unlocked
-  valid_domain "$new"
+  new="$(full_address "$new")"
+  valid_address "$new"
   read -ra list <<<"$(domains)"
   [[ " ${list[*]} " != *" $new "* ]] || die "$new is already a community here"
-  wait_dns "$new"
+  if ! is_ip "$new"; then
+    wait_dns "$new"
+  elif [[ "$new" == *:* ]]; then
+    port="${new##*:}"
+    [[ -z "$(ss -Hltn "sport = :$port")" ]] || port_taken "$port"
+  fi
   sudo "$agents_bin" community add "wss://$new"
   apply_domains "${list[@]}" "$new"
   owner="$(env_get RELAY_OWNER_PUBKEY)"
@@ -997,6 +1136,7 @@ community_add() {
   fi
   wait_https "$new"
   log "$new is a community, owned by the server's owner"
+  [[ -z "$port" ]] || echo "If your provider has a firewall in its panel, open TCP port $port there."
   echo "Open it in the app: Add a community > https://$new (you're already its owner)."
   echo "Add agents in the web app: Agents > New agent."
 }
@@ -1149,15 +1289,16 @@ EOF
 # retried; `community remove` again carries on after anything else (an
 # interrupted run, a refusal that stays).
 community_remove() {
-  local gone="${1:?usage: buzz-server community remove <domain>}" list rest=() d answer name again
+  local gone="${1:?usage: buzz-server community remove <domain|address[:port]>}" list rest=() d answer name again
   setup_done
   require_unlocked
+  gone="$(full_address "$gone")"
   read -ra list <<<"$(domains)"
   [[ " ${list[*]} " == *" $gone "* ]] || die "$gone isn't a community here (buzz-server community list)"
   ((${#list[@]} > 1)) || die "$gone is the only community; to delete everything, run: buzz-server wipe"
   for d in "${list[@]}"; do [[ "$d" == "$gone" ]] || rest+=("$d"); done
   echo "This deletes $gone for good: its messages, members, media, repositories, Folders"
-  echo "and its agent copies. Backups taken before now still hold it. The domain is"
+  echo "and its agent copies. Backups taken before now still hold it. Its address is"
   echo "then free: community add can make a new, empty community there. If this stops"
   echo "part-way, run it again: it carries on from there."
   [[ "$gone" == "${list[0]}" ]] && echo "${rest[0]} becomes the home community."
@@ -1203,7 +1344,7 @@ community() {
     list) community_list ;;
     add) community_add "${2:-}" ;;
     remove) community_remove "${2:-}" ;;
-    *) die "usage: buzz-server community list | add <domain> | remove <domain>" ;;
+    *) die "usage: buzz-server community list | add <domain|address[:port]> | remove <domain|address[:port]>" ;;
   esac
 }
 
@@ -1212,6 +1353,8 @@ status_line() {
   step="$(cat "$state/step" 2>/dev/null || echo "not started")"
   if [[ "$step" == "done" ]]; then
     echo "set up; communities: $(domains 2>/dev/null)"
+  elif [[ "$step" == public-ip ]]; then
+    ip_wanted
   elif systemctl is-active -q buzz-setup.service; then
     echo "setting up: $step"
   else
@@ -1581,6 +1724,7 @@ esac
 
 case "${1:-}" in
   setup) setup ;;
+  ip) enter_ip "${2:-}" ;;
   update)
     [[ "${2:-}" == --now ]] && export BUZZ_SERVER_NOW=1
     update
@@ -1595,6 +1739,8 @@ case "${1:-}" in
   wipe) wipe ;;
   community) shift; community "$@" ;;
   install | uninstall) utility "$1" "${2:-}" ;;
+  # restore.sh: this server's public IP address.
+  own-ip) own_ip ;;
   # restore.sh: the releases (mage, imagine, gpt-image) a restored agents.toml needs.
   harness-releases) shift; for id in "$@"; do harness_fetch "$id"; done ;;
   help | -h | --help) usage ;;
