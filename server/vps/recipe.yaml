@@ -11,8 +11,10 @@
 #   BUZZ_DOMAIN     where the first community is: a domain, e.g.
 #                   buzz.example.org, or the word ip for the server's own IP
 #                   address, without a domain. ip:8443 puts it on a port;
-#                   open that one in the provider's firewall too. (More
-#                   communities later: buzz-server community add)
+#                   open that one in the provider's firewall too. A
+#                   community at an IP address can't move to another server;
+#                   use a domain for one you want to keep. (More communities
+#                   later: buzz-server community add)
 #   OWNER_NPUB      the owner's public key, npub1... (nak key generate)
 # First boot fetches first-boot.sh from the latest buzz-agents release and
 # takes everything else from GitHub. Plain ASCII only: some providers'
