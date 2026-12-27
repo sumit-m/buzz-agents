@@ -35,6 +35,8 @@ function aboutOf({ name, properties }: Operation, field: string) {
     return `The channel's id.${"task" in properties ? " Not needed with a task's link." : ""}`;
   if (field === "archived" && name === "edit")
     return "Archive it; --no-archived brings it back.";
+  if (field === "scheduled")
+    return "Say that you've set a timer for the task's start date. Use this instead of --waiting-reason.";
   return properties[field]?.description;
 }
 
