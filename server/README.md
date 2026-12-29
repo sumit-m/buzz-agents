@@ -71,7 +71,7 @@ from a dev machine.
    the relay image, a wait for the
    domain to point here, the server `.env` (secrets made here), the stack and
    Let's Encrypt, buzz-agents with no agents and no harnesses
-   ([vps/agents.toml.in](vps/agents.toml.in)), the web app's file server,
+   ([vps/agents.toml.in](vps/agents.toml.in)), the web app's file server and Terminal,
    timers (health alerts as DMs to the owner, from a status bot made here),
    and the restic repository. Log: `/var/log/buzz-setup.log`.
    Some providers give the server only a private address. Setup then waits,
@@ -151,6 +151,13 @@ Open each port in the provider's firewall too, and keep 80 and 443 open, which
 renew the certificates. The IP address has one certificate for all its ports,
 valid for six days and renewed by itself. A community at an IP address can't
 move to a server with another one, so choose a domain for one meant to last.
+
+**The Terminal:** members can run `buzz` commands as themselves in the web
+app. It is on after setup, for every community here: `buzz-server terminal
+off` hides it from everyone, also after updates, and `terminal on` brings it
+back. Each person can also turn it off for themselves, in Settings → Plugins.
+Its service (buzz-web, `deploy/terminal`) has no key and sees none of the
+agents' or the Folders' files.
 
 **Utilities for the agents:** command-line tools, installed only when you
 ask, one copy for every agent, outside the data volume and the backups.

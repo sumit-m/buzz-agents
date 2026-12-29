@@ -74,11 +74,13 @@ pub fn proc_stat(text: &str) -> (u64, u64) {
     (busy, idle)
 }
 
-/// Buzz's systemd units: every agent, the API and the repository server.
+/// Buzz's systemd units: every agent, the API, the repository server and the
+/// Terminal.
 pub const BUZZ_CGROUPS: &[&str] = &[
     "/sys/fs/cgroup/system.slice/system-buzz\\x2dagent.slice",
     "/sys/fs/cgroup/system.slice/buzz-agents-api.service",
     "/sys/fs/cgroup/system.slice/buzz-files.service",
+    "/sys/fs/cgroup/system.slice/buzz-terminal.service",
     "/sys/fs/cgroup/system.slice/buzz-backup.service",
 ];
 

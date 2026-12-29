@@ -37,6 +37,9 @@
 #                             its messages, members, media, repositories,
 #                             Folders and agents are permanently removed (asks
 #                             for its address)
+#   buzz-server terminal on|off   the web app's Terminal, for every community
+#                             here (on after setup); off hides it from
+#                             everyone, and stays off through updates
 #   buzz-server backup-disk   after attaching a block storage volume: formats
 #                             it and moves the backups onto it (optional;
 #                             they're on the main disk until then); a volume
@@ -67,7 +70,7 @@
 #   buzz-server help          this list
 #
 # Setup's steps, each safe to run again: fetch, volume, image, address, env,
-# stack, agents, fileserver, timers, backups. Log: /var/log/buzz-setup.log
+# stack, agents, fileserver, terminal_service, timers, backups. Log: /var/log/buzz-setup.log
 # when run by the unit. State: /var/lib/buzz-server.
 set -euo pipefail
 
@@ -132,6 +135,7 @@ gated_units=(
   containerd.service docker.service docker.socket
   buzz-agent@.service buzz-agents-api.service buzz-agents-api.socket buzz-agents-task.service
   buzz-files.service buzz-files.socket
+  buzz-terminal.service buzz-terminal.socket
   buzz-admin-collect.service buzz-admin-job.service buzz-backup.service
 )
 gated_user_units=(buzz-cleanup.service buzz-health.service)
@@ -487,7 +491,7 @@ volume() {
 stop_buzz() {
   local unit
   for unit in buzz-agents.target 'buzz-agent@*' buzz-agents-api.socket buzz-agents-api.service \
-    buzz-files.socket buzz-files.service buzz-admin-collect.timer buzz-admin-collect.service \
+    buzz-files.socket buzz-files.service buzz-terminal.socket buzz-terminal.service buzz-admin-collect.timer buzz-admin-collect.service \
     docker.socket docker.service containerd.service; do
     sudo systemctl stop "$unit" 2>/dev/null || true
   done
@@ -497,7 +501,7 @@ stop_buzz() {
 # mounts their folders, then the agents.
 start_buzz() {
   local unit
-  for unit in buzz-agents-api.socket buzz-files.socket; do
+  for unit in buzz-agents-api.socket buzz-files.socket buzz-terminal.socket; do
     systemctl is-enabled -q "$unit" 2>/dev/null && sudo systemctl start "$unit"
   done
   sudo systemctl start containerd.service docker.socket docker.service
@@ -811,6 +815,29 @@ fileserver() {
     deploy/files/install.sh --system | tail -2)
 }
 
+# After the file server, whose list of communities it reads.
+terminal_service() {
+  log "terminal"
+  (cd "$src/buzz-web" && sudo TERMINAL_BUILT="$src/buzz-web/server/terminal/dist/terminal.mjs" \
+    deploy/terminal/install.sh --system | tail -1)
+}
+
+terminal_switch() {
+  systemctl cat buzz-terminal.socket >/dev/null 2>&1 || die "the Terminal isn't installed yet; run: buzz-server update"
+  case "$1" in
+    on)
+      sudo systemctl enable --now buzz-terminal.socket 2>/dev/null
+      log "the Terminal is on; it shows once people reload the app"
+      ;;
+    off)
+      sudo systemctl disable --now buzz-terminal.socket 2>/dev/null
+      sudo systemctl stop buzz-terminal.service
+      log "the Terminal is off; nobody can run commands, and it's gone once people reload the app"
+      ;;
+    *) die "usage: buzz-server terminal on | off" ;;
+  esac
+}
+
 timers() {
   log "timers"
   sudo loginctl enable-linger "$USER"
@@ -874,7 +901,7 @@ setup() {
     changed="$(fetch)"
     rerun_if_new "$changed" setup
   fi
-  for step in host volume image address env_file stack agents fileserver timers backups; do
+  for step in host volume image address env_file stack agents fileserver terminal_service timers backups; do
     mark "$step"
     "$step"
   done
@@ -941,6 +968,7 @@ update() {
     (cd "$src/buzz-web" && sudo BUZZ_RELAY_URLS="$(origins)" \
       FILES_BUILT="$src/buzz-web/server/files/dist/files.mjs" \
       deploy/files/install.sh --system | tail -1)
+    terminal_service
   fi
   applied
   "$agents_bin" status
@@ -1039,6 +1067,7 @@ apply_domains() {
   sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$(IFS=,; echo "${origin[*]}")|" /etc/buzz-files/env || return 1
   (cd "$src/buzz-agents" && server/up.sh up -d --wait 2>&1 | tail -2) || return 1
   sudo systemctl restart buzz-files.service buzz-agents-api.service
+  sudo systemctl try-restart buzz-terminal.service 2>/dev/null || true
 }
 
 # The operator key creates communities: made here, on the data volume, and
@@ -1489,8 +1518,8 @@ wipe() {
 
   log "stopping everything"
   sudo systemctl disable --now buzz-setup.service buzz-agents.target buzz-agents-api.socket \
-    buzz-backup.timer buzz-admin-collect.timer buzz-files.socket 2>/dev/null || true
-  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-files.service 2>/dev/null || true
+    buzz-backup.timer buzz-admin-collect.timer buzz-files.socket buzz-terminal.socket 2>/dev/null || true
+  sudo systemctl stop 'buzz-agent@*' buzz-agents-api.service buzz-files.service buzz-terminal.service 2>/dev/null || true
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user disable --now buzz-cleanup.timer 2>/dev/null || true
   if has_volume; then
     stop_buzz
@@ -1717,7 +1746,7 @@ utility() {
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 case "${1:-}" in
-  setup | update | sign-in | unlock | saved | backup-disk | reboot | grow | wipe | community | install | uninstall)
+  setup | update | sign-in | unlock | saved | backup-disk | reboot | grow | wipe | community | terminal | install | uninstall)
     hold_lock
     ;;
 esac
@@ -1738,6 +1767,7 @@ case "${1:-}" in
   grow) grow ;;
   wipe) wipe ;;
   community) shift; community "$@" ;;
+  terminal) terminal_switch "${2:-}" ;;
   install | uninstall) utility "$1" "${2:-}" ;;
   # restore.sh: this server's public IP address.
   own-ip) own_ip ;;

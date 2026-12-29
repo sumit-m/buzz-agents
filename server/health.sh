@@ -128,7 +128,12 @@ for unit in buzz-files.socket buzz-agents-api.socket; do
   [[ "$(systemctl show -p LoadState --value "$unit" 2>/dev/null)" == loaded ]] || continue
   systemctl is-active --quiet "$unit" || problems+=("$unit is $(systemctl is-active "$unit")")
 done
-for unit in buzz-files buzz-agents-api buzz-agents-task buzz-backup buzz-admin-collect \
+# The Terminal can be turned off (buzz-server terminal off).
+if systemctl is-enabled --quiet buzz-terminal.socket 2>/dev/null; then
+  systemctl is-active --quiet buzz-terminal.socket ||
+    problems+=("buzz-terminal.socket is $(systemctl is-active buzz-terminal.socket)")
+fi
+for unit in buzz-files buzz-terminal buzz-agents-api buzz-agents-task buzz-backup buzz-admin-collect \
   buzz-folder-access buzz-agents-refresh-logins; do
   systemctl is-failed --quiet "$unit.service" 2>/dev/null && problems+=("$unit.service failed")
 done

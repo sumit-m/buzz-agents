@@ -256,6 +256,7 @@ if [[ -f /etc/buzz-files/env && -n "${BUZZ_DOMAINS:-}" ]]; then
   for domain in $BUZZ_DOMAINS; do origins+="${origins:+,}https://$domain"; done
   sudo sed -i "s|^BUZZ_RELAY_URLS=.*|BUZZ_RELAY_URLS=$origins|" /etc/buzz-files/env
   sudo systemctl try-restart buzz-files.service
+  sudo systemctl try-restart buzz-terminal.service 2>/dev/null || true
 fi
 # mage, imagine and gpt-image come as releases that only buzz-server fetches; a new
 # server has none of those its restored agents need yet.
