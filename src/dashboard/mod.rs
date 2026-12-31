@@ -9,6 +9,7 @@ pub mod collect;
 pub mod db;
 pub mod folder_access;
 pub mod jobs;
+pub mod members;
 pub mod packages;
 pub mod server;
 pub mod storage;
@@ -34,6 +35,8 @@ pub const FOLDER_ACCESS_UNIT: &str = "buzz-folder-access.service";
 /// Each Folder's member agents as last applied (root only); gone after a
 /// boot or a restore, so the next run applies them all.
 pub const FOLDER_GRANTS: &str = "/run/buzz-admin/folder-grants.json";
+/// Each community's members, for what the API answers them (0640).
+pub const MEMBERS: &str = "/run/buzz-admin/members.json";
 /// A download in progress: the job writes the archive into this pipe.
 pub const DOWNLOAD_PIPE: &str = "/run/buzz-admin/download.tar";
 /// A backup the owner uploaded to restore from (on the data volume: it

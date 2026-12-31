@@ -12,11 +12,12 @@ use nostr::{EventBuilder, Keys, Kind, Tag};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::config::{Agent, Config, Harness};
+use crate::config::{Agent, Config};
+use crate::model_names;
+use crate::settings::{self, Settings};
 
-pub fn profile_content(agent: &Agent) -> String {
+pub fn profile_content(agent: &Agent, about: &str) -> String {
     let display = agent.shown_name();
-    let about = agent.about.clone().unwrap_or_else(|| default_about(agent));
     json!({
         "name": display,
         "display_name": display,
@@ -26,21 +27,31 @@ pub fn profile_content(agent: &Agent) -> String {
     .to_string()
 }
 
-fn default_about(agent: &Agent) -> String {
-    let what = match agent.harness {
-        Harness::Claude => "Claude Code",
-        Harness::Codex => "Codex",
-        Harness::Grok => "Grok",
-        Harness::Opencode => "OpenCode",
-        Harness::Mage => "mage image generation",
-        Harness::Imagine => "Grok Imagine images and videos",
-        Harness::GptImage => "OpenAI images (gpt-image)",
-        Harness::Custom => "An agent",
-    };
-    match &agent.model {
-        Some(model) => format!("{what} ({model}), on the server"),
-        None => format!("{what}, on the server"),
-    }
+/// The line about an agent: its own, else its model, the effort it runs with
+/// and its provider: "Opus 5.6 · High · Claude".
+pub fn about(config: &Config, agent: &Agent, effort: Option<&str>) -> String {
+    agent
+        .about
+        .clone()
+        .unwrap_or_else(|| default_about(agent, model_names::of(config, agent), effort))
+}
+
+fn default_about(agent: &Agent, model: Option<String>, effort: Option<&str>) -> String {
+    let effort = effort.filter(|level| *level != "default").map(capitalised);
+    let provider = agent.preset().map_or("Agent", |preset| preset.title);
+    [model, effort, Some(provider.to_string())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn capitalised(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 async fn publish(relay: &str, keys: &Keys, content: String, auth: Option<Tag>) -> Result<()> {
@@ -65,7 +76,13 @@ pub fn spawn(config: &Config, agent: &Agent, key: &str) {
         }
     };
     let relay = config.relay_for(agent).to_string();
-    let content = profile_content(agent);
+    let effort = Settings::of(config, agent)
+        .map(|saved| settings::effective(config, agent, &saved).effort)
+        .unwrap_or_else(|e| {
+            warn!("the profile leaves out the effort: {e:#}");
+            None
+        });
+    let content = profile_content(agent, &about(config, agent, effort.as_deref()));
     // The owner's attestation, so clients show the agent as theirs.
     let auth = config
         .attestation_of(agent)
@@ -100,11 +117,11 @@ mod tests {
             "#,
         )
         .unwrap();
-        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent)).unwrap();
+        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent, "")).unwrap();
         assert_eq!(content["name"], "mage");
         assert_eq!(content["display_name"], "mage");
         assert_eq!(content["is_agent"], true);
-        assert_eq!(content["about"], "mage image generation, on the server");
+        assert_eq!(default_about(&agent, None, None), "Mage");
     }
 
     #[test]
@@ -118,8 +135,11 @@ mod tests {
             "#,
         )
         .unwrap();
-        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent)).unwrap();
+        let content: serde_json::Value = serde_json::from_str(&profile_content(&agent, "")).unwrap();
         assert_eq!(content["name"], "opus");
         assert_eq!(content["display_name"], "opus");
+        let model = || Some("Opus 5.6".to_string());
+        assert_eq!(default_about(&agent, model(), Some("high")), "Opus 5.6 · High · Claude");
+        assert_eq!(default_about(&agent, model(), Some("default")), "Opus 5.6 · Claude");
     }
 }

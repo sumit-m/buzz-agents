@@ -19,6 +19,9 @@ use crate::config::Config;
 use crate::folders::{self, Grants, Registry};
 
 pub async fn run(config: &Config) -> Result<()> {
+    if let Err(e) = super::members::refresh(config).await {
+        tracing::warn!("communities' members unknown, left as they are: {e:#}");
+    }
     let grants = match grants(config).await {
         Ok(grants) => grants,
         Err(e) => {

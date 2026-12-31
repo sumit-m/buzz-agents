@@ -59,6 +59,27 @@ impl Database {
         self.psql(&self.superuser, &[], &sql).await.map(|_| ())
     }
 
+    /// `sql`'s answer as the read-only role, made first when it's missing.
+    async fn ask(&self, vars: &[(&str, &str)], sql: &str) -> Result<String> {
+        match self.psql(ROLE, vars, sql).await {
+            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
+                self.ensure_role().await?;
+                self.psql(ROLE, vars, sql).await
+            }
+            answer => answer,
+        }
+    }
+
+    /// The members of `host` (hex keys), without its guests.
+    pub async fn people(&self, host: &str) -> Result<Vec<String>> {
+        const SQL: &str = "select lower(rm.pubkey) from relay_members rm
+            join communities c on c.id = rm.community_id
+            where lower(c.host) = lower(:'host') and c.deleted_at is null
+              and rm.role <> 'guest';";
+        let text = self.ask(&[("host", host)], SQL).await?;
+        Ok(text.lines().map(str::to_string).collect())
+    }
+
     /// Every channel's current members in `host`: (channel UUID, hex key).
     /// Deleted channels and communities have none.
     pub async fn members(&self, host: &str) -> Result<Vec<(String, String)>> {
@@ -68,15 +89,7 @@ impl Database {
             join channels ch on ch.community_id = m.community_id and ch.id = m.channel_id
             where lower(c.host) = lower(:'host') and c.deleted_at is null
               and ch.deleted_at is null and m.removed_at is null;";
-        let vars = [("host", host)];
-        let text = match self.psql(ROLE, &vars, SQL).await {
-            Ok(text) => text,
-            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
-                self.ensure_role().await?;
-                self.psql(ROLE, &vars, SQL).await?
-            }
-            Err(e) => return Err(e),
-        };
+        let text = self.ask(&[("host", host)], SQL).await?;
         Ok(text
             .lines()
             .filter_map(|line| line.split_once('|'))
@@ -107,14 +120,7 @@ impl Database {
         }
         let (agents, since) = (agents.join(","), since.to_string());
         let vars = [("host", host), ("agents", agents.as_str()), ("since", since.as_str())];
-        let text = match self.psql(ROLE, &vars, SQL).await {
-            Ok(text) => text,
-            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
-                self.ensure_role().await?;
-                self.psql(ROLE, &vars, SQL).await?
-            }
-            Err(e) => return Err(e),
-        };
+        let text = self.ask(&vars, SQL).await?;
         Ok(text
             .lines()
             .filter_map(|line| {
@@ -141,14 +147,7 @@ impl Database {
     ) -> Result<serde_json::Value> {
         let (agents, bots) = (agents.join(","), bots.join(","));
         let vars = [("host", host), ("agents", agents.as_str()), ("bots", bots.as_str())];
-        let text = match self.psql(ROLE, &vars, COMMUNITY).await {
-            Ok(text) => text,
-            Err(e) if format!("{e:#}").contains(&format!("role \"{ROLE}\" does not exist")) => {
-                self.ensure_role().await?;
-                self.psql(ROLE, &vars, COMMUNITY).await?
-            }
-            Err(e) => return Err(e),
-        };
+        let text = self.ask(&vars, COMMUNITY).await?;
         let line = text.lines().last().unwrap_or_default();
         serde_json::from_str(line).context("the dashboard query's JSON")
     }

@@ -120,6 +120,7 @@ async fn handle(config_path: &Path, request: Request) -> Result<Value> {
         Request::Ask { harness, model } => {
             let preset = ready(&config, &harness)?;
             let offer = crate::ask::ask(&config, preset, model.as_deref()).await?;
+            crate::model_names::keep(&config, preset, &offer.models)?;
             Ok(json!(offer))
         }
         Request::Create {

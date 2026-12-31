@@ -97,7 +97,8 @@ host. An agent that should reach more runs outside Buzz.
 | `/etc/buzz-agents/instructions/` | buzz-agents-api:admins `2775` | each agent's instructions from the web app (`<agent>.md`, written by the API); `run` passes them to buzz-acp as `BUZZ_ACP_SYSTEM_PROMPT`, replacing any in `env`. Also its settings from the web app (`<agent>.settings.json`): who can send instructions, conversation context, parallel turns and effort, which `run` passes over `env` and `effort` |
 | `/run/buzz-agents-api/api.sock` | root `0660` | the API's socket (`buzz-agents-api.socket`), mounted into Caddy (`/server-agents/*`, `/server-admin/*`) |
 | `/run/buzz-agents/respond-to/` | root `0755` | public: who each agent takes instructions from (`<pubkey>/<agent>`), recorded before each start. An agent set to Only me ignores the owner's agents that aren't set to it too, or have no record |
-| `/run/buzz-admin/` | root:buzz-agents-api `0750` | the dashboard's metrics (`stats.json`), a job's progress (`job-status.json`) and a download's pipe |
+| `/etc/buzz-agents/model-names.json` | root `0644` | public: the providers' names for their models, shown on agents' profiles; kept at each live ask and asked again daily |
+| `/run/buzz-admin/` | root:buzz-agents-api `0750` | the dashboard's metrics (`stats.json`), each community's members without its guests (`members.json`, every 10 seconds), a job's progress (`job-status.json`) and a download's pipe |
 | `/var/lib/buzz-admin/` | buzz-agents-api `0755` | the backup switch (`backups-off`), the job the API asked for (`job.json`), and the task's request and answer (`task.json`, `task-result.json`) |
 | `/var/cache/buzz-admin/` | root `0700` | the collector's own state (CPU samples, slower figures) |
 | `/var/lib/buzz-agents/buzz-<key>/` | the agent:admins `2770` | its workspaces (`workspaces/<name>`), harness state and skills; temporary, never backed up |
@@ -165,7 +166,8 @@ key and sign-in and finds every command without starting anything.
 
 Each time an agent's unit starts it publishes the agent's profile (kind 0)
 on its relay: `name` and `display_name` (the agent's `display_name`, else its
-`name`), `about` (its `about`, else a line naming the harness and model) and
+`name`), `about` (its `about`, else its model, effort and provider, as in
+"Opus 5.6 · High · Claude") and
 `is_agent`. Clients find an agent by that name when mentioning it and show it
 as an agent. The same name goes to the agent as `BUZZ_ACP_DISPLAY_NAME`,
 which harnesses strip from prompts (`@mage …`) and buzz-acp signs git commits
@@ -271,7 +273,9 @@ displayName, about, memoryMax}`, `<pubkey>/delete`, `<pubkey>/disable`,
 `<pubkey>/enable`, `<pubkey>/start`, `<pubkey>/stop`, `<pubkey>/restart`,
 `<pubkey>/instructions {instructions}`, `<pubkey>/settings`; `GET
 <pubkey>/instructions`, `GET <pubkey>/runtime` (unit state and setup),
-`<pubkey>/log?lines=N` (journal tail, at most 1000). The dashboard's routes
+`<pubkey>/log?lines=N` (journal tail, at most 1000). These are the owner's.
+`GET /server-agents/directory` is for every member except guests: the agents
+in use, each with its owner and who can use it. The dashboard's routes
 are listed in `src/dashboard/api.rs`. Cancelling a turn isn't here: the web
 app sends buzz-acp an owner-signed `cancel_turn` observer frame over the
 relay.

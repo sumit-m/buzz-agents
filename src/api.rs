@@ -1,9 +1,11 @@
 //! `buzz-agents api`: what the web app's Server agents plugin asks of the
 //! server (`plugins/server-agents` in buzz-web). Its unit runs it as its own
 //! user with no Nostr key; systemd hands it the socket that Caddy routes
-//! `/server-agents/` to. Every request is signed by the owner (NIP-98), and
-//! its Host names the community.
+//! `/server-agents/` to. Every request is signed (NIP-98), its Host names the
+//! community, and only the owner's are answered, except the first:
 //!
+//!   GET  /server-agents/directory                 for the community's members:
+//!        its agents, who owns each and who it takes instructions from
 //!   GET  /server-agents/harnesses                 each harness and its state
 //!   GET  /server-agents/harnesses/<id>/offer[?model=]  what it offers now:
 //!        models and modes, a model's effort levels (a live ask)
@@ -66,10 +68,12 @@ use tracing::{info, warn};
 
 use crate::config::{Agent, Config};
 use crate::dashboard::api::{self as admin, Answer};
+use crate::dashboard::members::is_member;
 use crate::settings::{self, Settings};
 use crate::units::{self, Selection};
 
 const PREFIX: &str = "/server-agents/agents";
+const DIRECTORY: &str = "/server-agents/directory";
 const HARNESSES: &str = "/server-agents/harnesses";
 
 /// One task at a time: it is a single unit with one request file.
@@ -307,6 +311,16 @@ async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply
     let signer = signer(&host, &method, &target, &authorization, &body)?;
     let config = Config::load(config_path)?;
     let owner = admin::owner_of(&config, &host);
+    let path = target.split('?').next().unwrap_or_default();
+    if path == DIRECTORY && method == Method::GET {
+        if signer != owner && !is_member(&host, &signer) {
+            return Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "Only this community's members can see its agents",
+            ));
+        }
+        return Ok(boxed(reply(StatusCode::OK, &directory(&config, &host)?)));
+    }
     if signer != owner {
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
@@ -314,7 +328,6 @@ async fn respond(config_path: &Path, request: Request<Incoming>) -> Result<Reply
         ));
     }
 
-    let path = target.split('?').next().unwrap_or_default();
     if path.starts_with(admin::PREFIX) {
         return admin::respond(&host, &owner, &method, path, &body)
             .await
@@ -380,11 +393,7 @@ async fn agents(
     let rest = path
         .strip_prefix(PREFIX)
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "no such route"))?;
-    let here: Vec<&Agent> = config
-        .agents
-        .iter()
-        .filter(|agent| relay_host(config.relay_for(agent)) == host)
-        .collect();
+    let here = agents_of(config, &host);
     let segments: Vec<&str> = rest.trim_start_matches('/').split('/').collect();
     match (&method, segments.as_slice()) {
         (&Method::GET, [""]) => Ok(reply(StatusCode::OK, &listing(config, &here))),
@@ -462,7 +471,7 @@ fn signer(
 }
 
 /// `localhost:8443` for `wss://localhost:8443/`.
-fn relay_host(relay: &str) -> String {
+pub(crate) fn relay_host(relay: &str) -> String {
     let rest = relay.split_once("://").map_or(relay, |(_, rest)| rest);
     rest.split('/')
         .next()
@@ -500,6 +509,49 @@ fn listing(config: &Config, here: &[&Agent]) -> Vec<Listed> {
                 model: agent.model.clone(),
                 about: agent.about.clone(),
                 attested: config.attestation_of(agent).is_some(),
+            })
+        })
+        .collect()
+}
+
+fn agents_of<'a>(config: &'a Config, host: &str) -> Vec<&'a Agent> {
+    config
+        .agents
+        .iter()
+        .filter(|agent| relay_host(config.relay_for(agent)) == host)
+        .collect()
+}
+
+/// An agent as the community's members see it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Shown {
+    pubkey: String,
+    name: String,
+    about: String,
+    owner: String,
+    respond_to: String,
+    allowlist: Vec<String>,
+}
+
+/// The community's agents that run: added by their owner and not disabled.
+fn directory(config: &Config, host: &str) -> Result<Vec<Shown>> {
+    agents_of(config, host)
+        .into_iter()
+        .filter(|agent| {
+            config.attestation_of(agent).is_some() && !config.disabled_marker(agent).exists()
+        })
+        .filter_map(|agent| Some((agent, config.pubkey_of(agent)?)))
+        .map(|(agent, pubkey)| {
+            let set = settings::effective(config, agent, &Settings::of(config, agent)?);
+            Ok(Shown {
+                pubkey,
+                name: agent.shown_name().to_string(),
+                about: crate::profiles::about(config, agent, set.effort.as_deref()),
+                owner: config.owner.to_lowercase(),
+                // Kept while another setting is on, so not what holds now.
+                allowlist: if set.respond_to == "allowlist" { set.allowlist } else { Vec::new() },
+                respond_to: set.respond_to,
             })
         })
         .collect()
@@ -889,6 +941,58 @@ mod tests {
             community_origins(&config),
             ["https://relay.example", "https://other.example"]
         );
+    }
+
+    #[test]
+    fn members_see_the_agents_that_run_and_who_may_instruct_them() {
+        let base = tempfile::tempdir().unwrap();
+        let mut config = crate::config::tests::parse(
+            "[[agent]]\nname = \"opus\"\nharness = \"claude\"\nmodel = \"opus\"\n\
+             [[agent]]\nname = \"sol\"\nharness = \"codex\"\nabout = \"Fixes things.\"\n\
+             [[agent]]\nname = \"off\"\nharness = \"claude\"\n\
+             [[agent]]\nname = \"unadded\"\nharness = \"claude\"\n\
+             [[agent]]\nname = \"elsewhere\"\nharness = \"claude\"\nrelay = \"wss://other.example\"",
+        )
+        .unwrap();
+        config.auth = base.path().join("auth");
+        config.instructions = base.path().join("instructions");
+        for dir in [&config.auth, &config.instructions] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let owner = nostr::Keys::generate();
+        config.owner = owner.public_key().to_hex();
+        for agent in &config.agents {
+            let key = nostr::Keys::generate().public_key();
+            let kept = |ending: &str| config.auth.join(format!("{}.{ending}", agent.key_stem()));
+            std::fs::write(kept("pub"), key.to_hex()).unwrap();
+            if agent.name != "unadded" {
+                let tag = buzz_sdk::nip_oa::compute_auth_tag(&owner, &key, "").unwrap();
+                std::fs::write(kept("tag"), tag).unwrap();
+            }
+        }
+        let agent = |name: &str| config.agent(name).unwrap();
+        std::fs::write(config.disabled_marker(agent("off")), "").unwrap();
+        let nora = "cd".repeat(32);
+        let set = |name: &str, mode: &str| {
+            let text = json!({ "respondTo": mode, "allowlist": [nora], "effort": "max" }).to_string();
+            std::fs::write(config.settings_of(agent(name)), text).unwrap();
+        };
+        set("opus", "owner-only");
+        set("sol", "allowlist");
+
+        let shown = directory(&config, "relay.example").unwrap();
+        let seen: Vec<_> = shown
+            .iter()
+            .map(|a| (a.name.as_str(), a.about.as_str(), a.respond_to.as_str(), a.allowlist.len()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("opus", "opus · Max · Claude", "owner-only", 0),
+                ("sol", "Fixes things.", "allowlist", 1),
+            ]
+        );
+        assert!(shown.iter().all(|a| a.owner == config.owner));
     }
 
     #[test]

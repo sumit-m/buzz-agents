@@ -30,6 +30,9 @@ const CPU_WINDOW_SECS: u64 = 300;
 const FIGURES_SECS: u64 = 600;
 const STORAGE_SECS: u64 = 600;
 const UPDATES_SECS: u64 = 3600;
+const MODEL_NAMES_SECS: u64 = 86_400;
+/// Sooner while a model has no name, as when its harness was signed out.
+const UNNAMED_SECS: u64 = 3600;
 const SNAPSHOTS_SECS: u64 = 3600;
 const CERT_WARN_SECS: u64 = 14 * 86_400;
 /// An IP address's certificate lasts 160 hours; Caddy renews it with two
@@ -92,6 +95,8 @@ struct Cache {
     /// Each repository's latest release tag, and when GitHub was asked.
     latest: BTreeMap<String, String>,
     latest_at: u64,
+    /// When the harnesses were asked what they call their models.
+    model_names_at: u64,
 }
 
 /// The admin user's server checkout and its `.env`.
@@ -271,6 +276,21 @@ pub async fn collect(config: &Config) -> Result<()> {
         &cache.latest,
         (cache.latest_at > 0).then_some(cache.latest_at),
     );
+
+    let (harnesses, unnamed) = crate::model_names::wanted(config);
+    let wait = if unnamed { UNNAMED_SECS } else { MODEL_NAMES_SECS };
+    if at.saturating_sub(cache.model_names_at) >= wait {
+        for preset in harnesses {
+            let asked = async {
+                let offer = crate::ask::ask(config, preset, None).await?;
+                crate::model_names::keep(config, preset, &offer.models)
+            };
+            if let Some(Err(e)) = budget.run("model names", asked).await {
+                warn!("{}: its models' names stay as they are: {e:#}", preset.title);
+            }
+        }
+        cache.model_names_at = at;
+    }
 
     stats.backups = read_backups(&setup.paths, &mut cache, at, &budget).await;
     super::jobs::settle_dead_job().await;

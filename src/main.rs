@@ -9,6 +9,7 @@ mod hand_over;
 mod harnesses;
 mod install;
 mod login_refresh;
+mod model_names;
 mod profiles;
 mod respond_to;
 mod restore;
