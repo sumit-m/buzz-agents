@@ -17,6 +17,9 @@ services:
       # The folder server (buzz-web server/files) asks the relay for the
       # viewer's channel memberships with the viewer's own signed request.
       BUZZ_MEMBERSHIP_SNAPSHOT_ENABLED: "true"
+      # A new community leaves creating channels, groups, repositories and
+      # Folders to its owners, admins and maintainers, who can change it.
+      BUZZ_CHANNEL_CREATION: maintainers
     logging: *logging
   postgres:
     logging: *logging
