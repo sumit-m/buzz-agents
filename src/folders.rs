@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use buzz_ws_client::{NostrWsConnection, RelayMessage};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::Config;
@@ -44,16 +44,24 @@ pub struct Registry {
 /// agent that wrote it (who wrote what isn't tracked).
 pub const OWNER: &str = "buzz-files";
 
-/// The agents' Unix users (uids) that may read and write each Folder
-/// (`<root>/<community>/<name>`); a Folder not listed gets none.
-pub type Grants = BTreeMap<PathBuf, Vec<u32>>;
+/// An agent's Unix user in a Folder, and whether it may change what is there
+/// or only read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Reach {
+    pub uid: u32,
+    pub writes: bool,
+}
+
+/// The agents that reach each Folder (`<root>/<community>/<name>`); a Folder
+/// not listed gets none.
+pub type Grants = BTreeMap<PathBuf, Vec<Reach>>;
 
 /// Every Folder file `OWNER`'s and the group's, readable and writable by the
 /// group, whatever an agent or a restore left: the root 2755, each
 /// community's folder 2750, Folders and their folders 2770. With `grants`,
-/// each Folder's files and folders also get their ACL: read and write for
-/// the agents listed, and, on folders, the same as the default for what is
-/// made in them; a community's folder lets the agents of any of its Folders
+/// each Folder's files and folders also get their ACL: read, and write where
+/// they may, for the agents listed, and, on folders, the same as the default
+/// for what is made in them; a community's folder lets the agents of any of its Folders
 /// pass through (`--x`), so none lists another community's Folders or the
 /// names of Folders it isn't in. Without, ACLs stay as they are. `only` limits the walk to
 /// those Folders. Root: `folder-access` for the Folders whose members
@@ -89,7 +97,7 @@ fn normalize_in(
         entry: Entry,
         path: &Path,
         depth: usize,
-        agents: Option<&[u32]>,
+        agents: Option<&[Reach]>,
         w: &Walk,
     ) -> Result<()> {
         if depth == 2 && w.only.is_some_and(|only| !only.contains(path)) {
@@ -119,7 +127,7 @@ fn normalize_in(
             let through: Vec<u32> = grants
                 .iter()
                 .filter(|(folder, _)| folder.parent() == Some(path))
-                .flat_map(|(_, uids)| uids.iter().copied())
+                .flat_map(|(_, agents)| agents.iter().map(|agent| agent.uid))
                 .collect();
             acl::set_passage(&entry.fd, path, wanted, &through)?;
         }
@@ -240,12 +248,15 @@ impl Entry {
 /// `system.posix_acl_default` attributes: version 2, then (tag, permissions,
 /// id) entries sorted by tag and id.
 mod acl {
+    use std::collections::BTreeMap;
     use std::ffi::CString;
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::path::Path;
 
     use anyhow::{Context, Result};
     use nix::libc;
+
+    use super::Reach;
 
     const ACCESS: &str = "system.posix_acl_access";
     const DEFAULT: &str = "system.posix_acl_default";
@@ -256,23 +267,27 @@ mod acl {
     const OTHER: u16 = 0x20;
     const NO_ID: u32 = u32::MAX;
 
+    const WRITE: u16 = 2;
+
     /// The ACL for `agents` on top of `mode`, each with the group's
-    /// permissions; None when there are no agents (the mode alone says it
-    /// all).
-    pub fn encode(mode: u32, agents: &[u32]) -> Option<Vec<u8>> {
-        encode_as(mode, agents, ((mode >> 3) & 7) as u16)
+    /// permissions, less writing for those that only read; None when there
+    /// are no agents (the mode alone says it all).
+    pub fn encode(mode: u32, agents: &[Reach]) -> Option<Vec<u8>> {
+        let group = ((mode >> 3) & 7) as u16;
+        let users = agents
+            .iter()
+            .map(|agent| (agent.uid, if agent.writes { group } else { group & !WRITE }));
+        encode_as(mode, users)
     }
 
-    fn encode_as(mode: u32, agents: &[u32], perm: u16) -> Option<Vec<u8>> {
-        if agents.is_empty() {
+    fn encode_as(mode: u32, users: impl Iterator<Item = (u32, u16)>) -> Option<Vec<u8>> {
+        let users: BTreeMap<u32, u16> = users.collect();
+        if users.is_empty() {
             return None;
         }
         let group = ((mode >> 3) & 7) as u16;
-        let mut ids = agents.to_vec();
-        ids.sort_unstable();
-        ids.dedup();
         let mut entries = vec![(USER_OBJ, ((mode >> 6) & 7) as u16, NO_ID)];
-        entries.extend(ids.into_iter().map(|id| (USER, perm, id)));
+        entries.extend(users.into_iter().map(|(id, perm)| (USER, perm, id)));
         entries.push((GROUP_OBJ, group, NO_ID));
         entries.push((MASK, group, NO_ID));
         entries.push((OTHER, (mode & 7) as u16, NO_ID));
@@ -328,7 +343,7 @@ mod acl {
     pub fn set_passage(fd: impl AsFd, path: &Path, mode: u32, agents: &[u32]) -> Result<()> {
         let fd = fd.as_fd();
         let n = CString::new(ACCESS)?;
-        let value = encode_as(mode, agents, 1);
+        let value = encode_as(mode, agents.iter().map(|uid| (*uid, 1)));
         if read(fd, &n) != value {
             write(fd, &n, value.as_deref())
                 .with_context(|| format!("setting {ACCESS} on {}", path.display()))?;
@@ -338,7 +353,7 @@ mod acl {
 
     /// `path`'s ACL for `agents` (and, on a folder, the default for what is
     /// made in it); written only when it differs.
-    pub fn set(fd: impl AsFd, path: &Path, mode: u32, dir: bool, agents: &[u32]) -> Result<()> {
+    pub fn set(fd: impl AsFd, path: &Path, mode: u32, dir: bool, agents: &[Reach]) -> Result<()> {
         let fd = fd.as_fd();
         let mut wanted = vec![(ACCESS, encode(mode, agents))];
         if dir {
@@ -396,6 +411,12 @@ mod acl {
 
     #[cfg(test)]
     mod tests {
+        use super::Reach;
+
+        fn writers<const N: usize>(uids: [u32; N]) -> [Reach; N] {
+            uids.map(|uid| Reach { uid, writes: true })
+        }
+
         #[test]
         fn the_kernel_takes_the_acls_and_reads_them_back() {
             let dir = tempfile::tempdir().unwrap();
@@ -404,7 +425,7 @@ mod acl {
             let me = nix::unistd::geteuid().as_raw();
             let folder = std::fs::File::open(dir.path()).unwrap();
             // Ours to set without root; a filesystem without ACLs skips.
-            if let Err(e) = super::set(&folder, dir.path(), 0o2770, true, &[me + 1]) {
+            if let Err(e) = super::set(&folder, dir.path(), 0o2770, true, &writers([me + 1])) {
                 let unsupported = e
                     .chain()
                     .filter_map(|c| c.downcast_ref::<std::io::Error>())
@@ -413,12 +434,12 @@ mod acl {
                 return;
             }
             let opened = std::fs::File::open(&file).unwrap();
-            super::set(&opened, &file, 0o660, false, &[me + 1]).unwrap();
+            super::set(&opened, &file, 0o660, false, &writers([me + 1])).unwrap();
             let name = std::ffi::CString::new(super::ACCESS).unwrap();
             use std::os::fd::AsFd;
             assert_eq!(
                 super::read(opened.as_fd(), &name),
-                super::encode(0o660, &[me + 1])
+                super::encode(0o660, &writers([me + 1]))
             );
             super::forget(&opened, &file, me + 1).unwrap();
             assert_eq!(super::read(opened.as_fd(), &name), None);
@@ -426,7 +447,7 @@ mod acl {
 
         #[test]
         fn a_community_folder_only_lets_its_agents_through() {
-            let bytes = super::encode_as(0o2750, &[1001], 1).unwrap();
+            let bytes = super::encode_as(0o2750, [(1001, 1)].into_iter()).unwrap();
             let perms: Vec<u16> = bytes[4..]
                 .chunks(8)
                 .map(|e| u16::from_le_bytes([e[2], e[3]]))
@@ -437,8 +458,8 @@ mod acl {
 
         #[test]
         fn a_forgotten_user_leaves_the_acl() {
-            let both = super::encode(0o660, &[1001, 1002]).unwrap();
-            let one = super::encode(0o660, &[1002]).unwrap();
+            let both = super::encode(0o660, &writers([1001, 1002])).unwrap();
+            let one = super::encode(0o660, &writers([1002])).unwrap();
             assert_eq!(super::without(&both, 1001), Some(Some(one.clone())));
             assert_eq!(super::without(&one, 1002), Some(None));
             assert_eq!(super::without(&one, 1003), None);
@@ -447,7 +468,9 @@ mod acl {
         #[test]
         fn an_acl_lists_its_agents_between_owner_and_group() {
             assert_eq!(super::encode(0o2770, &[]), None);
-            let bytes = super::encode(0o660, &[1002, 1001, 1002]).unwrap();
+            let [two, one] = writers([1002, 1001]);
+            let reader = Reach { uid: 1003, writes: false };
+            let bytes = super::encode(0o660, &[two, reader, one, two]).unwrap();
             let entries: Vec<(u16, u16, u32)> = bytes[4..]
                 .chunks(8)
                 .map(|e| {
@@ -461,7 +484,15 @@ mod acl {
             let none = u32::MAX;
             assert_eq!(
                 entries,
-                vec![(1, 6, none), (2, 6, 1001), (2, 6, 1002), (4, 6, none), (16, 6, none), (32, 0, none)]
+                vec![
+                    (1, 6, none),
+                    (2, 6, 1001),
+                    (2, 6, 1002),
+                    (2, 4, 1003),
+                    (4, 6, none),
+                    (16, 6, none),
+                    (32, 0, none)
+                ]
             );
         }
     }

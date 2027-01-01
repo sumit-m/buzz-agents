@@ -221,10 +221,11 @@ never asks) and High effort.
 
 ### Folders
 
-An agent reaches a Folder only when it is a member of the Folder's channel,
-as the relay decides for repositories. `buzz-agents folder-access` (root,
+An agent reaches a Folder only when it is in the Folder's channel, as the
+relay decides for repositories: it reads and writes, but only reads when it is
+there for viewing only or the channel is archived. `buzz-agents folder-access` (root,
 `buzz-folder-access.timer`, every 10 seconds) reads the channels' members
-from the relay database and, for each Folder whose members changed, gives
+from the relay database and, for each Folder where they or their roles changed, gives
 its folders and files an ACL naming those agents' Unix users, with a default
 ACL so what is made inside inherits it; other agents get "permission
 denied". The collector's minute run walks every Folder from the same list,

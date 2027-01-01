@@ -1,8 +1,8 @@
 //! `buzz-agents folder-access` (root, every 10 seconds): who may reach each
-//! Folder. An agent may read and write a Folder when it is a member of the
-//! Folder's channel in the relay database, as the relay decides for
-//! repositories; the Folder's ACL names those agents' Unix users
-//! (`folders::normalize`). Each run asks the database and rewrites only the
+//! Folder, by its role in the Folder's channel in the relay database, as the
+//! relay decides for repositories: it reads, and unless it is there for
+//! viewing only, or the channel is archived, it writes. The Folder's ACL names
+//! those agents' Unix users (`folders::normalize`). Each run asks the database and rewrites only the
 //! Folders whose members changed since the last (`FOLDER_GRANTS`); the
 //! collector walks every Folder each minute from that same list. Computed
 //! afresh, never restored from a backup, so a restore on a new machine
@@ -16,7 +16,7 @@ use anyhow::Result;
 use super::server::{read_json, write_json};
 use super::FOLDER_GRANTS;
 use crate::config::Config;
-use crate::folders::{self, Grants, Registry};
+use crate::folders::{self, Grants, Reach, Registry};
 
 pub async fn run(config: &Config) -> Result<()> {
     if let Err(e) = super::members::refresh(config).await {
@@ -54,7 +54,7 @@ pub fn last() -> Option<Grants> {
     read_json(&super::path(FOLDER_GRANTS))
 }
 
-/// Each Folder's member agents' uids (sorted), from the relay database.
+/// The agents that reach each Folder (sorted), from the relay database.
 async fn grants(config: &Config) -> Result<Grants> {
     let registry = Registry::load(&config.folders)?;
     let database = super::collect::setup()?.database;
@@ -72,16 +72,19 @@ async fn grants(config: &Config) -> Result<Grants> {
                 Some((config.pubkey_of(a)?, uid))
             })
             .collect();
-        let members = database.members(community).await?;
+        let readers = database.readers(community).await?;
         for folder in registry.folders.iter().filter(|f| f.community == community) {
-            let uids: BTreeSet<u32> = members
+            let agents: BTreeSet<Reach> = readers
                 .iter()
-                .filter(|(channel, _)| *channel == folder.channel)
-                .filter_map(|(_, key)| users.get(key).copied())
+                .filter(|reader| reader.channel == folder.channel)
+                .filter_map(|reader| {
+                    let uid = *users.get(&reader.key)?;
+                    Some(Reach { uid, writes: reader.writes })
+                })
                 .collect();
             grants.insert(
                 root.join(&folder.community).join(&folder.name),
-                uids.into_iter().collect(),
+                agents.into_iter().collect(),
             );
         }
     }

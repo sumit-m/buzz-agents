@@ -80,20 +80,27 @@ impl Database {
         Ok(text.lines().map(str::to_string).collect())
     }
 
-    /// Every channel's current members in `host`: (channel UUID, hex key).
-    /// Deleted channels and communities have none.
-    pub async fn members(&self, host: &str) -> Result<Vec<(String, String)>> {
-        const SQL: &str = "select m.channel_id::text, encode(m.pubkey, 'hex')
+    /// Everyone who reads a channel in `host`. Deleted channels and
+    /// communities have none.
+    pub async fn readers(&self, host: &str) -> Result<Vec<Reader>> {
+        const SQL: &str = "select m.channel_id::text, encode(m.pubkey, 'hex'),
+              m.role::text <> 'guest' and ch.archived_at is null
             from channel_members m
             join communities c on c.id = m.community_id
             join channels ch on ch.community_id = m.community_id and ch.id = m.channel_id
             where lower(c.host) = lower(:'host') and c.deleted_at is null
-              and ch.deleted_at is null and m.removed_at is null;";
+              and ch.deleted_at is null and m.removed_at is null and m.role::text <> 'writer';";
         let text = self.ask(&[("host", host)], SQL).await?;
         Ok(text
             .lines()
-            .filter_map(|line| line.split_once('|'))
-            .map(|(channel, key)| (channel.to_string(), key.to_string()))
+            .filter_map(|line| {
+                let mut fields = line.split('|').map(str::to_string);
+                Some(Reader {
+                    channel: fields.next()?,
+                    key: fields.next()?,
+                    writes: fields.next()? == "t",
+                })
+            })
             .collect())
     }
 
@@ -151,6 +158,14 @@ impl Database {
         let line = text.lines().last().unwrap_or_default();
         serde_json::from_str(line).context("the dashboard query's JSON")
     }
+}
+
+/// Someone in a channel (UUID) who reads it, by their hex key.
+pub struct Reader {
+    pub channel: String,
+    pub key: String,
+    /// More than a viewer, in a channel that isn't archived.
+    pub writes: bool,
 }
 
 /// A kind 44200 record as stored, still encrypted.

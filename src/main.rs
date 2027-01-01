@@ -120,7 +120,7 @@ enum Cmd {
     /// Run the download or restore the dashboard asked for (what its root
     /// unit runs).
     AdminJob,
-    /// Let each Folder's channel's member agents in, and no others (what
+    /// Let the agents of each Folder's channel in by their role there, and no others (what
     /// its root timer runs).
     FolderAccess,
     /// Folders: shared, unversioned directories bound to a channel.
