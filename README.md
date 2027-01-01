@@ -192,7 +192,8 @@ buzz-agents install`.
 ### Grok and OpenCode
 
 Their CLIs install into their sign-in user's home and update themselves
-(`buzz-harness update`); every agent runs that copy. Their state is per Unix
+(`buzz-harness update`, which then restarts their agents); every agent runs
+that copy. Their state is per Unix
 user (a 0600 login, a 0700 background-service folder), so each agent keeps
 its own `~/.grok` or OpenCode data. Grok's agents get the store's login when
 it is newer than their own; whether several agents refreshing copies of one

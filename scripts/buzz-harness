@@ -28,12 +28,12 @@ agents="$opt/bin/buzz-agents"
 NODE_VERSION="${NODE_VERSION:-24.18.0}"
 # 0.95 and later refuse buzz-acp's draft-v2 initialize; buzz-acp then asks
 # for v1, which they still speak.
-CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.119.2}"
+CLAUDE_ACP_VERSION="${CLAUDE_ACP_VERSION:-0.120.1}"
 # The Codex ACP adapter, and the Codex CLI raised past the adapter's own
 # pin with npm overrides (new models arrive with Codex: gpt-6.3-astra first
 # in 0.177).
-CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.16.0}"
-CODEX_VERSION="${CODEX_VERSION:-0.178.0}"
+CODEX_ACP_VERSION="${CODEX_ACP_VERSION:-2.18.0}"
+CODEX_VERSION="${CODEX_VERSION:-0.180.0}"
 # Claude Code itself (the SDK's platform binary), raised past the adapter's
 # own pin with npm overrides.
 CLAUDE_CODE_SDK_VERSION="${CLAUDE_CODE_SDK_VERSION:-0.3.358}"
@@ -45,7 +45,7 @@ folders_root=/srv/buzz-folders
 # missing, mkdirs a mount point for it, which fails in the root agents can't
 # write; empty ones made here are mounted over instead. The list is Codex's
 # PROTECTED_METADATA_PATH_NAMES (codex-rs/protocol/src/permissions.rs) as of
-# Codex 0.178.0: recheck it whenever a newer Codex is
+# Codex 0.180.0: recheck it whenever a newer Codex is
 # installed. A missing name sends every Folder write to Codex's reviewer.
 codex_protected=(.git .agents .codex .aws)
 
@@ -236,6 +236,21 @@ add_harness() {
   log "$1 installed ($(state "$1"))"
 }
 
+# self_update <harness> <its CLI> <the CLI's own update command>: its agents
+# restart when that brought another version.
+self_update() {
+  local id="$1" cli="$2" before after
+  before="$(as_store "$id" "$cli --version" </dev/null)"
+  as_store "$id" "$cli $3" </dev/null >/dev/null 2>&1 || log "$id: its own update failed"
+  after="$(as_store "$id" "$cli --version" </dev/null)"
+  if [[ "$after" == "$before" ]]; then
+    log "$id stays at $after"
+    return 0
+  fi
+  log "$id updated from $before to $after"
+  changed "$id"
+}
+
 update() {
   local id ids=("$@")
   ((${#ids[@]})) || ids=("${harnesses[@]}")
@@ -243,8 +258,8 @@ update() {
     known "$id"
     [[ "$(state "$id")" == not-installed ]] && continue
     case "$id" in
-      grok) as_store grok '~/.grok/bin/grok update' </dev/null >/dev/null 2>&1 || true ;;
-      opencode) as_store opencode '~/.opencode/bin/opencode upgrade' </dev/null >/dev/null 2>&1 || true ;;
+      grok) self_update grok '~/.grok/bin/grok' update ;;
+      opencode) self_update opencode '~/.opencode/bin/opencode' upgrade ;;
       *) "install_$id" ;;
     esac
   done
