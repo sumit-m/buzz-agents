@@ -275,7 +275,7 @@ displayName, about, memoryMax}`, `<pubkey>/delete`, `<pubkey>/disable`,
 <pubkey>/instructions`, `GET <pubkey>/runtime` (unit state and setup),
 `<pubkey>/log?lines=N` (journal tail, at most 1000). These are the owner's.
 `GET /server-agents/directory` is for every member except guests: the agents
-in use, each with its owner and who can use it. The dashboard's routes
-are listed in `src/dashboard/api.rs`. Cancelling a turn isn't here: the web
+in use, each with its harness and model, its owner and who can use it. The
+dashboard's routes are listed in `src/dashboard/api.rs`. Cancelling a turn isn't here: the web
 app sends buzz-acp an owner-signed `cancel_turn` observer frame over the
 relay.

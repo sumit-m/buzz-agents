@@ -529,6 +529,10 @@ struct Shown {
     pubkey: String,
     name: String,
     about: String,
+    /// Whose logo it shows.
+    harness: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     owner: String,
     respond_to: String,
     allowlist: Vec<String>,
@@ -548,6 +552,8 @@ fn directory(config: &Config, host: &str) -> Result<Vec<Shown>> {
                 pubkey,
                 name: agent.shown_name().to_string(),
                 about: crate::profiles::about(config, agent, set.effort.as_deref()),
+                harness: agent.harness.name(),
+                model: agent.model.clone(),
                 owner: config.owner.to_lowercase(),
                 // Kept while another setting is on, so not what holds now.
                 allowlist: if set.respond_to == "allowlist" { set.allowlist } else { Vec::new() },
@@ -983,13 +989,13 @@ mod tests {
         let shown = directory(&config, "relay.example").unwrap();
         let seen: Vec<_> = shown
             .iter()
-            .map(|a| (a.name.as_str(), a.about.as_str(), a.respond_to.as_str(), a.allowlist.len()))
+            .map(|a| (a.name.as_str(), a.about.as_str(), a.harness, a.respond_to.as_str(), a.allowlist.len()))
             .collect();
         assert_eq!(
             seen,
             [
-                ("opus", "opus · Max · Claude", "owner-only", 0),
-                ("sol", "Fixes things.", "allowlist", 1),
+                ("opus", "opus · Max · Claude", "claude", "owner-only", 0),
+                ("sol", "Fixes things.", "codex", "allowlist", 1),
             ]
         );
         assert!(shown.iter().all(|a| a.owner == config.owner));
