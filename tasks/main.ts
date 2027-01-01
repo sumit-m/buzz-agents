@@ -37,7 +37,8 @@ function aboutOf({ name, properties }: Operation, field: string) {
     return "Archive it; --no-archived brings it back.";
   if (field === "scheduled")
     return "Say that you've set a timer for the task's start date. Use this instead of --waiting-reason.";
-  return properties[field]?.description;
+  const about = properties[field]?.description;
+  return typeof about === "string" ? described(about) : undefined;
 }
 
 function usageOf(operation: Operation): string {
@@ -71,7 +72,11 @@ function helpOf(operation: Operation): string {
         field === "notes" ? '"-" reads them from standard input.' : "",
       ];
       const option = `--${optionOf(field)}${type === "boolean" ? "" : ` <${value}>`}`;
-      return `  ${option}\n      ${about.filter(Boolean).join(" ")}`.trimEnd();
+      const lines = about
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\n(?=.)/g, "\n      ");
+      return `  ${option}\n      ${lines}`.trimEnd();
     });
   return `${usageOf(operation)} [options]\n\n${described(description)}\n\n${lines.join("\n")}`;
 }
